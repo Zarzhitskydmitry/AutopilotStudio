@@ -1,1 +1,8 @@
 promt.md
+.venv/
+__pycache__/
+.env
+.env.*
+!.env.example
+*.key
+*_private.pem
