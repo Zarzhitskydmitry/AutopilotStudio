@@ -5,6 +5,12 @@
 **Репозиторий:** https://github.com/Zarzhitskydmitry/AutopilotStudio
 **Текущий статус:** DOC-00 — DONE · 0.0.1. GIT-01, ARCH-01, SEC-00 и BENCH-00 — DONE · 0.1.0-dev. QA-01 — BLOCKED до первого запуска Windows CI. Остальные задачи — TODO. Исполняемая версия приложения ещё не выпущена.
 
+## 30.12.2026 — локальная настройка Graphify для Codex
+
+- Проверено отдельное окружение `.venv/graphify` с CPython 3.14.11 x64 и `graphifyy 0.9.138`. `python -m pip check` прошла. Команда `.\.venv\graphify\Scripts\graphify.exe install --platform codex` обновила пользовательский навык Codex с 0.9.112 до 0.9.138 с сохранением резервной копии. В `graphify-out/.graphify_python` записан путь к изолированному интерпретатору.
+- С `GRAPHIFY_BACKEND=none` выполнены `.\.venv\graphify\Scripts\graphify.exe extract .\src --code-only --out .` и `cluster-only . --no-label`. Обработаны три файла Python, 0 документов и изображений. Получены 92 узла, 170 связей и 13 сообществ. Из 170 связей 158 помечены `EXTRACTED`, 12 — `INFERRED`. Структурный анализ локальный, без LLM. Граф и отчёты сохранены в корневом `graphify-out/`, исключённом локально через `.git/info/exclude`.
+- `graphify explain ServerSession` подтвердил расположение класса в `ipc.py` и связь с методом `receive`. `graphify path ServerSession OperationError` нашёл связь использования с типом из `contracts.py` в один шаг, с меткой `INFERRED`. Сверены входные файлы, маркер `.graphify_root` и результаты `graph.json`, `graph.html`, `GRAPH_REPORT.md`. `git diff --check` прошла. Read-only сверка подтвердила известную `origin/main` (`4200bf9`). Изменения сохранены локально.
+
 ## 30.12.2026 — BENCH-00 / DONE / 0.1.0-dev / bench-00-protocol
 
 - Дмитрий подтвердил стенд на своём ПК, UOPilot 2.42, сравнение обоих диалектов и локальное чтение пользовательских материалов. Оба исходных скрипта в CP1251 и используют классический синтаксис. Проверены заголовки 36 образцов BMP из разрешённой папки. В отслеживаемый набор исходные скрипты, изображения и журналы не вошли.
