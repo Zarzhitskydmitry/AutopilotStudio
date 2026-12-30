@@ -199,6 +199,10 @@ class InstanceSnapshot:
     sequence: int
     instances: tuple[InstanceStatus, ...]
 
+    def is_followed_by(self, event: "InstanceEvent") -> bool:
+        """Check continuity between a snapshot and the first subsequent event."""
+        return event.dispatcher_id == self.dispatcher_id and event.sequence == self.sequence + 1
+
 
 @dataclass(frozen=True, slots=True)
 class InstanceEvent:
