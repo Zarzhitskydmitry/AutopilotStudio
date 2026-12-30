@@ -9,7 +9,7 @@ from types import TracebackType
 from typing import Protocol, Self
 from uuid import UUID, uuid4
 
-from .contracts import CoordinateOrigin, CoordinateSpace, ErrorCode, Rect, Window
+from .contracts import CoordinateOrigin, CoordinateSpace, ErrorCode, Point, Rect, Window
 
 _Bounds = tuple[int, int, int, int]
 _SCREEN = CoordinateSpace(CoordinateOrigin.SCREEN)
@@ -52,6 +52,7 @@ class WindowDetails:
     title: str
     bounds: Rect
     state: WindowState
+    client_screen_bounds: Rect | None = None
 
 
 class WindowError(RuntimeError):
@@ -168,6 +169,16 @@ class WindowManager:
         with self._lock:
             return self._inspect(window.window_id, self._binding_for(window))
 
+    def convert_point(self, window: Window, point: Point, target: CoordinateSpace) -> Point:
+        """Translate a point through the current window geometry in physical pixels."""
+        dx, dy = self._coordinate_offset(window, point.space, target)
+        return Point(point.x + dx, point.y + dy, target)
+
+    def convert_rect(self, window: Window, bounds: Rect, target: CoordinateSpace) -> Rect:
+        """Translate a rectangle without clipping or changing its size."""
+        dx, dy = self._coordinate_offset(window, bounds.space, target)
+        return Rect(bounds.left + dx, bounds.top + dy, bounds.width, bounds.height, target)
+
     def move_resize(self, window: Window, bounds: Rect) -> None:
         """Request new outer bounds using physical screen pixels."""
         values = (bounds.left, bounds.top, bounds.width, bounds.height)
@@ -212,6 +223,32 @@ class WindowManager:
             raise _lost_window()
         return candidate
 
+    def _coordinate_offset(
+        self, window: Window, source: CoordinateSpace, target: CoordinateSpace
+    ) -> tuple[int, int]:
+        for space in (source, target):
+            if space.origin not in (
+                CoordinateOrigin.SCREEN,
+                CoordinateOrigin.WINDOW,
+                CoordinateOrigin.CLIENT,
+            ) or (space != _SCREEN and space.reference != window.window_id):
+                raise WindowError(
+                    ErrorCode.INVALID_REQUEST, "Expected screen or coordinates of this window"
+                )
+        details = self.inspect(window)
+        if details.state is WindowState.MINIMIZED:
+            raise WindowError(ErrorCode.TARGET_UNAVAILABLE, "Window is minimized")
+        client = details.client_screen_bounds
+        assert client is not None  # inspect always returns screen bounds for the client.
+        origins = {
+            CoordinateOrigin.SCREEN: (0, 0),
+            CoordinateOrigin.WINDOW: (details.bounds.left, details.bounds.top),
+            CoordinateOrigin.CLIENT: (client.left, client.top),
+        }
+        source_x, source_y = origins[source.origin]
+        target_x, target_y = origins[target.origin]
+        return source_x - target_x, source_y - target_y
+
     def _inspect(self, window_id: UUID, candidate: WindowCandidate) -> WindowDetails:
         self._check_binding(window_id, candidate)
         try:
@@ -222,15 +259,22 @@ class WindowManager:
         latest = self._check_binding(window_id, candidate)
         created_at = latest.process.created_at
         assert created_at is not None  # The binding check requires a verified creation time.
+        client_bounds = Rect(*client, _SCREEN)
         window = Window(
             window_id,
             latest.handle,
             latest.process.pid,
             created_at,
-            Rect(*client, CoordinateSpace(CoordinateOrigin.CLIENT, window_id)),
+            Rect(
+                0,
+                0,
+                client_bounds.width,
+                client_bounds.height,
+                CoordinateSpace(CoordinateOrigin.CLIENT, window_id),
+            ),
             dpi,
         )
-        return WindowDetails(window, latest.title, Rect(*bounds, _SCREEN), state)
+        return WindowDetails(window, latest.title, Rect(*bounds, _SCREEN), state, client_bounds)
 
     def _check_binding(self, window_id: UUID, candidate: WindowCandidate) -> WindowCandidate:
         current = self._backend.candidate(candidate.handle)

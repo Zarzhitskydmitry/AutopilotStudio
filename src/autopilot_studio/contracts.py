@@ -34,6 +34,7 @@ class OperationError:
 
 class CoordinateOrigin(StrEnum):
     SCREEN = "screen"
+    WINDOW = "window"
     CLIENT = "client"
     FRAME = "frame"
 
@@ -45,7 +46,7 @@ class CoordinateSpace:
 
     def __post_init__(self) -> None:
         if (self.origin == CoordinateOrigin.SCREEN) != (self.reference is None):
-            raise ValueError("Only client and frame coordinates require a reference")
+            raise ValueError("Only non-screen coordinates require a reference")
 
 
 @dataclass(frozen=True, slots=True)

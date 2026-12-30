@@ -47,6 +47,21 @@ class _ProcessEntry(c.Structure):
     ]
 
 
+class _WindowInfo(c.Structure):
+    _fields_ = [
+        ("cbSize", w.DWORD),
+        ("rcWindow", w.RECT),
+        ("rcClient", w.RECT),
+        ("dwStyle", w.DWORD),
+        ("dwExStyle", w.DWORD),
+        ("dwWindowStatus", w.DWORD),
+        ("cxWindowBorders", w.UINT),
+        ("cyWindowBorders", w.UINT),
+        ("atomWindowType", w.ATOM),
+        ("wCreatorVersion", w.WORD),
+    ]
+
+
 def _api(library: c.WinDLL, name: str, result: Any, *arguments: Any) -> Any:
     function = getattr(library, name)
     function.restype = result
@@ -75,8 +90,7 @@ _from_point = _api(_user, "WindowFromPhysicalPoint", w.HWND, w.POINT)
 _set_prop = _api(_user, "SetPropW", w.BOOL, w.HWND, w.LPCWSTR, w.HANDLE)
 _get_prop = _api(_user, "GetPropW", w.HANDLE, w.HWND, w.LPCWSTR)
 _remove_prop = _api(_user, "RemovePropW", w.HANDLE, w.HWND, w.LPCWSTR)
-_window_rect = _api(_user, "GetWindowRect", w.BOOL, w.HWND, c.POINTER(w.RECT))
-_client_rect = _api(_user, "GetClientRect", w.BOOL, w.HWND, c.POINTER(w.RECT))
+_window_info = _api(_user, "GetWindowInfo", w.BOOL, w.HWND, c.POINTER(_WindowInfo))
 _dpi = _api(_user, "GetDpiForWindow", w.UINT, w.HWND)
 _minimized = _api(_user, "IsIconic", w.BOOL, w.HWND)
 _maximized = _api(_user, "IsZoomed", w.BOOL, w.HWND)
@@ -180,11 +194,9 @@ class Win32Backend:
         _remove_prop(handle, _property(marker))
 
     def geometry(self, handle: int) -> tuple[_Bounds, _Bounds, int, WindowState]:
-        outer, client = w.RECT(), w.RECT()
+        info = _WindowInfo(cbSize=c.sizeof(_WindowInfo))
         with _physical_pixels():
-            if not _window_rect(handle, c.byref(outer)) or not _client_rect(
-                handle, c.byref(client)
-            ):
+            if not _window_info(handle, c.byref(info)):
                 raise _failure("Reading window geometry")
             dpi = _dpi(handle)
         if not dpi:
@@ -197,7 +209,7 @@ class Win32Backend:
             state = WindowState.MAXIMIZED
         else:
             state = WindowState.NORMAL
-        return _bounds(outer), _bounds(client), int(dpi), state
+        return _bounds(info.rcWindow), _bounds(info.rcClient), int(dpi), state
 
     def move_resize(self, handle: int, bounds: Rect) -> None:
         with _physical_pixels():

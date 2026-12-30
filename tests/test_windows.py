@@ -7,7 +7,7 @@ from pathlib import Path
 from unittest.mock import patch
 from uuid import uuid4
 
-from autopilot_studio.contracts import CoordinateOrigin, CoordinateSpace, ErrorCode, Rect
+from autopilot_studio.contracts import CoordinateOrigin, CoordinateSpace, ErrorCode, Point, Rect
 from autopilot_studio.windows import (
     ProcessInfo,
     WindowCandidate,
@@ -34,6 +34,7 @@ class FakeWindows:
         self.denied = False
         self.replace_during_bind = False
         self.destroy_during_geometry = False
+        self.window_geometry = (-10, 4, 500, 300), (-2, 35, 480, 260), 96, WindowState.NORMAL
 
     def list_processes(self):
         return tuple(self.processes.values())
@@ -66,7 +67,7 @@ class FakeWindows:
     def geometry(self, handle):
         if self.destroy_during_geometry:
             self.markers.clear()
-        return (-10, 4, 500, 300), (0, 0, 480, 260), 96, WindowState.NORMAL
+        return self.window_geometry
 
     def move_resize(self, handle, bounds):
         self.actions.append(("move_resize", handle, bounds))
@@ -187,6 +188,71 @@ class WindowManagerTests(unittest.TestCase):
                 self.manager.inspect(bound)
         self.assertEqual(self.manager.inspect(bound).window, bound)
 
+    def test_round_trips_use_physical_pixels_at_both_dpis(self):
+        bound = self.manager.select(self.manager.find_windows(hwnd=101)[0])
+        client = CoordinateSpace(CoordinateOrigin.CLIENT, bound.window_id)
+        outer = CoordinateSpace(CoordinateOrigin.WINDOW, bound.window_id)
+        for dpi, outer_xy, client_xy in (
+            (96, (-10, 4), (-2, 35)),
+            (144, (-1200, -160), (-1188, -114)),
+        ):
+            with self.subTest(dpi=dpi):
+                self.backend.window_geometry = (
+                    (*outer_xy, 500, 300),
+                    (*client_xy, 480, 260),
+                    dpi,
+                    WindowState.NORMAL,
+                )
+                details = self.manager.inspect(bound)
+                self.assertEqual(details.window.dpi, dpi)
+                self.assertEqual(details.window.client_bounds, Rect(0, 0, 480, 260, client))
+                self.assertEqual(
+                    details.client_screen_bounds, Rect(*client_xy, 480, 260, self.screen)
+                )
+                point = Point(4, -7, client)
+                screen = Point(client_xy[0] + 4, client_xy[1] - 7, self.screen)
+                frame = Point(screen.x - outer_xy[0], screen.y - outer_xy[1], outer)
+                for source in (point, screen, frame):
+                    for target in (point, screen, frame):
+                        self.assertEqual(
+                            self.manager.convert_point(bound, source, target.space), target
+                        )
+                area = Rect(-3, 5, 0, 33, outer)
+                converted = self.manager.convert_rect(bound, area, client)
+                self.assertEqual(
+                    converted,
+                    Rect(
+                        outer_xy[0] - client_xy[0] - 3,
+                        outer_xy[1] - client_xy[1] + 5,
+                        0,
+                        33,
+                        client,
+                    ),
+                )
+                self.assertEqual(self.manager.convert_rect(bound, converted, outer), area)
+
+    def test_rejects_foreign_spaces_minimized_and_lost_windows(self):
+        bound = self.manager.select(self.manager.find_windows(hwnd=101)[0])
+        client = CoordinateSpace(CoordinateOrigin.CLIENT, bound.window_id)
+        point = Point(15, 25, self.screen)
+        for bad in (
+            CoordinateSpace(CoordinateOrigin.WINDOW, uuid4()),
+            CoordinateSpace(CoordinateOrigin.FRAME, uuid4()),
+        ):
+            with self.subTest(space=bad):
+                with self.assertRaises(WindowError) as error:
+                    self.manager.convert_point(bound, point, bad)
+                self.assertEqual(error.exception.code, ErrorCode.INVALID_REQUEST)
+                with self.assertRaises(WindowError):
+                    self.manager.convert_point(bound, Point(5, 6, bad), self.screen)
+        self.backend.window_geometry = (*self.backend.window_geometry[:3], WindowState.MINIMIZED)
+        with self.assertRaises(WindowError) as minimized:
+            self.manager.convert_point(bound, point, client)
+        self.assertEqual(minimized.exception.code, ErrorCode.TARGET_UNAVAILABLE)
+        self.backend.markers.clear()
+        with self.assertRaisesRegex(WindowError, "binding lost"):
+            self.manager.convert_rect(bound, Rect(0, 0, 10, 10, self.screen), client)
+
     def test_default_backend_is_explicitly_unsupported_off_windows(self):
         with patch("autopilot_studio.windows.sys.platform", "linux"):
             with self.assertRaises(WindowError) as error:
@@ -242,7 +308,7 @@ class WindowsInteropErrorTests(unittest.TestCase):
             ("_enum_windows", backend.window_handles, "Enumerating windows"),
             ("_cursor", backend.cursor_window, "Reading the cursor"),
             ("_set_prop", lambda: backend.bind(101, uuid4()), "Marking the selected window"),
-            ("_window_rect", lambda: backend.geometry(101), "Reading window geometry"),
+            ("_window_info", lambda: backend.geometry(101), "Reading window geometry"),
             (
                 "_thread_dpi",
                 lambda: backend.geometry(101),
@@ -262,8 +328,7 @@ class WindowsInteropErrorTests(unittest.TestCase):
                 self.assertIsNone(backend.cursor_window())
         with patch.multiple(
             _win32,
-            _window_rect=lambda *_: True,
-            _client_rect=lambda *_: True,
+            _window_info=lambda *_: True,
             _dpi=lambda *_: 0,
         ):
             with self.assertRaisesRegex(WindowError, "DPI is unavailable"):
