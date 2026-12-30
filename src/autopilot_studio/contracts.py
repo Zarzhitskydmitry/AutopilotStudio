@@ -167,21 +167,81 @@ class InputMode(StrEnum):
     BACKGROUND = "background"
 
 
+class Press(StrEnum):
+    TAP = "tap"
+    DOWN = "down"
+    UP = "up"
+
+
+class MouseButton(StrEnum):
+    LEFT = "left"
+    RIGHT = "right"
+    MIDDLE = "middle"
+
+
 @dataclass(frozen=True, slots=True)
 class Click:
     point: Point
+    button: MouseButton = MouseButton.LEFT
+    press: Press = Press.TAP
+    count: int = 1
+    hold: float = 0.0
+    interval: float = 0.0
 
 
 @dataclass(frozen=True, slots=True)
 class KeyPress:
     key: str
+    press: Press = Press.TAP
+    hold: float = 0.0
+
+
+@dataclass(frozen=True, slots=True)
+class KeyChord:
+    keys: tuple[str, ...]
+    hold: float = 0.0
+
+
+@dataclass(frozen=True, slots=True)
+class KeySequence:
+    keys: tuple[KeyPress | KeyChord, ...]
+    interval: float = 0.0
+
+
+@dataclass(frozen=True, slots=True)
+class TextInput:
+    text: str
+
+
+@dataclass(frozen=True, slots=True)
+class MouseMove:
+    point: Point
+    duration: float = 0.0
+
+
+@dataclass(frozen=True, slots=True)
+class Drag:
+    start: Point
+    end: Point
+    button: MouseButton = MouseButton.LEFT
+    duration: float = 0.0
+
+
+@dataclass(frozen=True, slots=True)
+class Scroll:
+    point: Point
+    delta: int
+    horizontal: bool = False
+
+
+InputAction = Click | KeyPress | KeyChord | KeySequence | TextInput | MouseMove | Drag | Scroll
 
 
 @dataclass(frozen=True, slots=True)
 class Input:
     window: Window
     mode: InputMode
-    action: Click | KeyPress
+    action: InputAction
     owner: InstanceId
     frame: FrameRef | None = None
 
