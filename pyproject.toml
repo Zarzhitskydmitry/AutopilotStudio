@@ -1,0 +1,37 @@
+[build-system]
+requires = ["setuptools==80.9.0"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "autopilot-studio"
+description = "Windows automation studio"
+requires-python = ">=3.14"
+license = "MIT"
+dynamic = ["version"]
+
+[tool.setuptools.dynamic]
+version = {file = ["VERSION"]}
+
+[tool.setuptools.packages.find]
+where = ["src"]
+
+[tool.ruff]
+target-version = "py314"
+line-length = 100
+
+[tool.ruff.lint]
+select = ["E4", "E7", "E9", "F", "I"]
+
+[tool.mypy]
+python_version = "3.14"
+strict = true
+files = ["src"]
+
+[tool.coverage.run]
+source = ["autopilot_studio"]
+relative_files = true
+
+[tool.coverage.report]
+fail_under = 90
+precision = 2
+show_missing = true

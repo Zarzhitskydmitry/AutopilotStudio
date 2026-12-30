@@ -1,0 +1,75 @@
+# Проверки AutoPilot Studio
+
+Целевая среда `QA-01` — CPython 3.14.11 x64 и Rust 1.99.0. Точные версии в [.python-version](.python-version), [rust-toolchain.toml](rust-toolchain.toml) и [requirements-qa.txt](requirements-qa.txt). [Windows CI](.github/workflows/windows-ci.yml) выполняет проверки отдельными заданиями Python и Rust на Windows Server 2025 x64. Он сохраняет отчёты покрытия XML и LCOV в артефактах запуска.
+
+## Python
+
+Из корня репозитория в PowerShell. Если Python 3.14 установлен отдельно, для создания venv можно вызвать его `python.exe` по полному пути.
+
+```powershell
+pymanager install 3.14.11
+pymanager exec -V:3.14.11 -m venv .venv
+$python = '.\.venv\Scripts\python.exe'
+& $python --version
+& $python -m pip install --only-binary=:all: -r requirements-qa.txt
+& $python -m pip check
+& $python -m ruff format --check src tests
+& $python -m ruff check src tests
+& $python -m mypy
+$env:PYTHONPATH = 'src'
+& $python -m coverage run -m unittest discover -s tests -v
+& $python -m coverage xml -o artifacts/python-coverage.xml
+& $python -m coverage report
+& $python -m coverage report --include='*/contracts.py' --fail-under=95
+& $python -m coverage report --include='*/ipc.py' --fail-under=95
+Remove-Item Env:PYTHONPATH
+```
+
+Для прогона без покрытия используйте `& $python -B -m unittest discover -s tests -v` при `PYTHONPATH=src`. При ненулевом коде выхода остановите последовательность и устраните причину.
+
+Сборка wheel и проверка импорта из установленного пакета в отдельном окружении:
+
+```powershell
+& $python -m pip wheel --no-build-isolation --no-deps --wheel-dir dist .
+& $python -m venv .venv/wheel-smoke
+$wheel = Get-ChildItem dist/autopilot_studio-*.whl
+& .\.venv\wheel-smoke\Scripts\python.exe -m pip install --no-deps $wheel.FullName
+& .\.venv\wheel-smoke\Scripts\python.exe -I -c "from autopilot_studio import contracts, ipc; print(ipc.VERSION)"
+```
+
+## Rust
+
+Для конфигурации CI установите Rust через [rustup](https://rustup.rs/) для `x86_64-pc-windows-msvc` с линкером и SDK из Visual Studio Build Tools. Версию и компоненты Rust выбирает `rust-toolchain.toml`. Добавьте [cargo-llvm-cov 0.9.4](https://github.com/taiki-e/cargo-llvm-cov/releases/tag/v0.9.4) в PATH. Контрольная сумма Windows x64 архива указана в workflow.
+
+```powershell
+Push-Location rust
+try {
+    cargo fmt --all -- --check
+    cargo clippy --locked --all-targets -- -D warnings
+    cargo build --locked
+    cargo test --locked
+    New-Item -ItemType Directory -Force ../artifacts | Out-Null
+    cargo llvm-cov --locked --lcov --output-path ../artifacts/rust-coverage.lcov --fail-under-lines 90 --fail-under-file-lines 95
+    cargo llvm-cov report --fail-under-lines 90 --fail-under-file-lines 95
+} finally {
+    Pop-Location
+}
+```
+
+`autopilot-qa-smoke` — неопубликуемый тестовый crate без сторонних библиотек. Он проверяет сборку и чтение размера IPC-кадра по общей синтетической [фикстуре](tests/fixtures/ipc_hello_v1.hex). Python отдельно разбирает весь кадр через штатный IPC-кодек. Замеры Rust относятся к этому каркасу. Первый нативный компонент продукта входит в `RUST-01`.
+
+## Трассировка и пороги
+
+Колонки «SPEC» и «Критерии приёмки» в [PLAN.md](PLAN.md) связывают все 75 ID спецификации с запланированными сценариями. По мере реализации добавляйте ссылки на исполняемые проверки соответствующей задачи. Для кода текущего каркаса связь такая:
+
+| Требования и границы текущей реализации | Исполняемые проверки |
+|---|---|
+| `S-01`, `S-03`, `S-04`, `E-01`–`E-03` — типы, локальный IPC, статус, номера запусков и операций | [IpcTests, PublicContractTests](tests/test_arch_contracts.py) и сценарии ARCH-IPC в [ARCHITECTURE.md](ARCHITECTURE.md) |
+| `W-01`, `W-02`, `C-01`–`C-03` — геометрия, границы и данные кадра | `test_coordinate_origins_and_bounds`, `test_frame_copy_and_dimensions` |
+| `V-01`, `O-01`, `O-02`, `A-01` — различимость исходов, контракт OCR и локальная работа без необязательных импортов | `test_recognition_outcomes`, `test_contracts_and_local_adapter_work_without_platform_or_ai_imports` |
+| `S-02`, `T-01`–`T-03`, `D-05` — стартовая проверка двух стеков, отчёты и сборка | `test_reads_shared_hello_fixture`, [Rust ipc_fixture](rust/tests/ipc_fixture.rs), команды сборки и [Windows CI](.github/workflows/windows-ci.yml) |
+| `B-01`–`B-04`, `A-04`, `X-03`, `T-07` — разрешения, изоляция, секреты | [SEC-N-01–SEC-N-09](SECURITY.md) задают план будущих проверок. |
+
+- Общий порог покрытия строк собственного кода составляет 90% в каждом стеке отдельно. Порог для каждого критического модуля составляет 95%. В каркасе критические модули Python — `contracts.py` (геометрия и проверки кадров) и `ipc.py` (протокол и отказы). В Rust порог 95% применяется к единственному файлу библиотеки с логикой чтения заголовка.
+- При добавлении кода движка, ввода, очередей и аварийной остановки, координат, захвата, зрения и OCR-валидации, разрешений, секретов и критической обработки ошибок обновляйте список и покрытие. Тестовые файлы, сторонние библиотеки и сборочные артефакты учитываются отдельно от собственного кода.
+- GUI, CLI и настоящие Windows-адаптеры появятся в `GUI-01`, `API-01`, `WIN-01`, `RUN-01` и последующих задачах. Их команды запуска и интеграционные проверки добавляются вместе с соответствующей реализацией. Локальная потоковая фикстура IPC проверяет кодек. Для проверки Windows-канала, ввода, захвата и изоляции нужны реальные адаптеры и сценарии соответствующих задач.

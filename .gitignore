@@ -1,6 +1,15 @@
 promt.md
 .venv/
 __pycache__/
+.coverage
+.coverage.*
+.mypy_cache/
+.ruff_cache/
+/artifacts/
+/build/
+/dist/
+/rust/target/
+/src/*.egg-info/
 .env
 .env.*
 !.env.example

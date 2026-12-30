@@ -10,7 +10,7 @@ from .contracts import ErrorCode, OperationError, OperationId
 
 VERSION = 1
 MAX_PAYLOAD = 1_048_576
-JsonValue: TypeAlias = 'None | bool | int | float | str | list[JsonValue] | dict[str, JsonValue]'
+JsonValue: TypeAlias = "None | bool | int | float | str | list[JsonValue] | dict[str, JsonValue]"
 JsonObject: TypeAlias = dict[str, JsonValue]
 
 
@@ -83,7 +83,10 @@ def _fields(message: Message) -> tuple[str, JsonObject]:
         case Hello(version):
             return "hello", {"version": version}
         case HelloResult(version, error):
-            return "hello_result", {"version": version, "error": _error_fields(error) if error else None}
+            return "hello_result", {
+                "version": version,
+                "error": _error_fields(error) if error else None,
+            }
         case Request(request_id, name, arguments):
             return "request", {"request_id": str(request_id), "name": name, "arguments": arguments}
         case Success(request_id, result):
@@ -93,17 +96,25 @@ def _fields(message: Message) -> tuple[str, JsonObject]:
         case Failure(request_id, error):
             return "response", {"request_id": str(request_id), "error": _error_fields(error)}
         case Event(dispatcher_id, sequence, name, data, operation_id):
-            return "event", {"dispatcher_id": str(dispatcher_id), "sequence": sequence,
-                             "name": name, "data": data,
-                             "operation_id": str(operation_id) if operation_id else None}
+            return "event", {
+                "dispatcher_id": str(dispatcher_id),
+                "sequence": sequence,
+                "name": name,
+                "data": data,
+                "operation_id": str(operation_id) if operation_id else None,
+            }
     raise TypeError("Unsupported IPC message")
 
 
 def encode(message: Message) -> bytes:
     kind, payload = _fields(message)
     try:
-        body = json.dumps({"kind": kind, "payload": payload}, ensure_ascii=False,
-                          allow_nan=False, separators=(",", ":")).encode("utf-8")
+        body = json.dumps(
+            {"kind": kind, "payload": payload},
+            ensure_ascii=False,
+            allow_nan=False,
+            separators=(",", ":"),
+        ).encode("utf-8")
     except (ValueError, TypeError, RecursionError) as error:
         raise ProtocolError("Invalid JSON payload") from error
     if len(body) > MAX_PAYLOAD:
@@ -142,7 +153,9 @@ def _decode(envelope: JsonValue) -> Message:
             return Hello(_integer(payload["version"]))
         case "hello_result":
             error = payload["error"]
-            return HelloResult(_integer(payload["version"]), _error(error) if error is not None else None)
+            return HelloResult(
+                _integer(payload["version"]), _error(error) if error is not None else None
+            )
         case "request":
             name = _text(payload["name"])
             arguments = _object(payload["arguments"])
@@ -161,9 +174,13 @@ def _decode(envelope: JsonValue) -> Message:
             raise ProtocolError("Response must have exactly one outcome")
         case "event":
             operation = payload["operation_id"]
-            return Event(UUID(_text(payload["dispatcher_id"])), _integer(payload["sequence"]),
-                         _text(payload["name"]), _object(payload["data"]),
-                         OperationId(UUID(_text(operation))) if operation is not None else None)
+            return Event(
+                UUID(_text(payload["dispatcher_id"])),
+                _integer(payload["sequence"]),
+                _text(payload["name"]),
+                _object(payload["data"]),
+                OperationId(UUID(_text(operation))) if operation is not None else None,
+            )
     raise ProtocolError("Unrecognized IPC message kind")
 
 
@@ -207,8 +224,14 @@ def read(stream: BinaryIO) -> Message | None:
         raise ProtocolError("Invalid IPC payload length")
     body = _read_exact(stream, length)
     try:
-        return _decode(json.loads(body.decode("utf-8"), object_pairs_hook=_unique_fields,
-                                  parse_constant=_invalid_constant, parse_float=_finite_float))
+        return _decode(
+            json.loads(
+                body.decode("utf-8"),
+                object_pairs_hook=_unique_fields,
+                parse_constant=_invalid_constant,
+                parse_float=_finite_float,
+            )
+        )
     except ProtocolError:
         raise
     except (ValueError, KeyError, RecursionError) as error:
@@ -230,8 +253,13 @@ class ServerSession:
                 self._negotiated = True
                 return HelloResult(VERSION)
             self._rejected = True
-            return HelloResult(VERSION, OperationError(
-                ErrorCode.VERSION_MISMATCH, f"Client uses IPC {message.version}; server uses IPC {VERSION}"))
+            return HelloResult(
+                VERSION,
+                OperationError(
+                    ErrorCode.VERSION_MISMATCH,
+                    f"Client uses IPC {message.version}; server uses IPC {VERSION}",
+                ),
+            )
         if self._negotiated and isinstance(message, Request):
             return message
         raise ProtocolError("Message is not allowed in this session state")

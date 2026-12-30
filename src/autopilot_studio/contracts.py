@@ -68,9 +68,11 @@ class Rect:
             raise ValueError("Rectangle dimensions must be non-negative")
 
     def contains(self, point: Point) -> bool:
-        return (point.space == self.space
-                and self.left <= point.x < self.left + self.width
-                and self.top <= point.y < self.top + self.height)
+        return (
+            point.space == self.space
+            and self.left <= point.x < self.left + self.width
+            and self.top <= point.y < self.top + self.height
+        )
 
 
 @dataclass(frozen=True, slots=True)
@@ -101,8 +103,12 @@ class FrameDescriptor:
     size_bytes: int
 
     def __post_init__(self) -> None:
-        if (self.width <= 0 or self.height <= 0 or self.stride_bytes < self.width * 4
-                or self.size_bytes != self.height * self.stride_bytes):
+        if (
+            self.width <= 0
+            or self.height <= 0
+            or self.stride_bytes < self.width * 4
+            or self.size_bytes != self.height * self.stride_bytes
+        ):
             raise ValueError("Invalid BGRA8 dimensions, stride or byte count")
 
 
@@ -113,7 +119,10 @@ class Frame:
     pixels: bytes
 
     def __post_init__(self) -> None:
-        if self.ref.frame_id != self.descriptor.frame_id or len(self.pixels) != self.descriptor.size_bytes:
+        if (
+            self.ref.frame_id != self.descriptor.frame_id
+            or len(self.pixels) != self.descriptor.size_bytes
+        ):
             raise ValueError("Pixel buffer does not match the frame descriptor")
 
 
@@ -194,21 +203,21 @@ class InstanceStatus:
 
 
 @dataclass(frozen=True, slots=True)
+class InstanceEvent:
+    dispatcher_id: UUID
+    sequence: int
+    instance: InstanceStatus
+
+
+@dataclass(frozen=True, slots=True)
 class InstanceSnapshot:
     dispatcher_id: UUID
     sequence: int
     instances: tuple[InstanceStatus, ...]
 
-    def is_followed_by(self, event: "InstanceEvent") -> bool:
+    def is_followed_by(self, event: InstanceEvent) -> bool:
         """Check continuity between a snapshot and the first subsequent event."""
         return event.dispatcher_id == self.dispatcher_id and event.sequence == self.sequence + 1
-
-
-@dataclass(frozen=True, slots=True)
-class InstanceEvent:
-    dispatcher_id: UUID
-    sequence: int
-    instance: InstanceStatus
 
 
 @dataclass(frozen=True, slots=True)

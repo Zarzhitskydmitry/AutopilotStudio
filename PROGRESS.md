@@ -3,7 +3,17 @@
 **Последнее обновление:** 30.12.2026
 **Текущий этап:** `0.1.0-dev`, основание проекта.
 **Репозиторий:** https://github.com/Zarzhitskydmitry/AutopilotStudio
-**Текущий статус:** DOC-00 — DONE · 0.0.1. GIT-01, ARCH-01 и SEC-00 — DONE · 0.1.0-dev. Остальные задачи — TODO. Исполняемая версия приложения ещё не выпущена.
+**Текущий статус:** DOC-00 — DONE · 0.0.1. GIT-01, ARCH-01 и SEC-00 — DONE · 0.1.0-dev. QA-01 — BLOCKED до первого запуска Windows CI. Остальные задачи — TODO. Исполняемая версия приложения ещё не выпущена.
+
+## 30.12.2026 — QA-01 / BLOCKED / 0.1.0-dev / qa-01-ci
+
+- Добавлены зафиксированные CPython 3.14.11 x64 и Rust 1.99.0, unittest и синтетическая общая IPC-фикстура, Ruff, mypy, coverage.py, rustfmt, Clippy, cargo-llvm-cov, сборка wheel и Rust smoke crate. Команды, критические модули и трассировка до тестов записаны в [QA.md](QA.md). Сверены зависимости `GIT-01`, `ARCH-01` и привязка всех 75 ID SPEC к задачам и их сценариям в PLAN.
+- Windows x64, CPython 3.14.11. Команды `python -m ruff format --check src tests`, `python -m ruff check src tests`, `python -m mypy` и `python -m pip check` прошли. `python -m coverage run -m unittest discover -s tests -v` при `PYTHONPATH=src` прошла 15 тестов. Новый тест общей фикстуры до её добавления завершился ожидаемой ошибкой отсутствия файла. Отчёт `coverage xml` записан в `artifacts/python-coverage.xml`. Покрытие строк 97,69% общее, 100% для `contracts.py`, 96,15% для `ipc.py`. Порог 90% общий и 95% для каждого критического модуля пройден.
+- `python -m pip wheel --no-build-isolation --no-deps --wheel-dir dist .` собрала `autopilot_studio-0.1.0.dev0-py3-none-any.whl`. Wheel установлен в отдельный venv. Изолированный импорт `contracts` и `ipc` из установленного пакета прошёл.
+- Rust 1.99.0 на Windows x64 с GNU: `cargo fmt --all -- --check`, `cargo clippy --locked --all-targets -- -D warnings`, `cargo build --locked` и `cargo test --locked` прошли, один интеграционный тест. Прямой запуск покрытия на GNU завершился `E0463` из-за отсутствия `profiler_builtins`. `cargo llvm-cov --locked --target x86_64-pc-windows-gnullvm --lcov --output-path ../artifacts/rust-coverage.lcov --fail-under-lines 90 --fail-under-file-lines 95` прошла с LLVM-MinGW. 100% строк текущего smoke crate (3 из 3), оба порога пройдены.
+- [Workflow Windows CI](.github/workflows/windows-ci.yml) на `windows-2025` прошёл локальную проверку actionlint 1.7.12. Задания собирают и тестируют обе части, проверяют пороги и публикуют XML и LCOV как артефакты запуска. В GitHub Actions workflow не запускался по запрету публикации. Точный MSVC job и получение обоих артефактов остаются обязательной проверкой. Следующий шаг для QA-01 — после отдельного одобрения публикации дождаться зелёного запуска Windows CI и проверить отчёты. `BENCH-00` доступна независимо.
+- Использованы agent-skills (`ci-cd-and-automation`, `test-driven-development`) и ponytail из кеша Codex. У Graphify отсутствуют зависимости, в том числе `networkx` для CPython 3.14. Работа выполнена без него с разрешения Дмитрия. Вручную сверены связи CI с настройками и инструментами, Python/Rust-тестов с общей фикстурой и сборки пакета с VERSION. Удалённая `main` при read-only сверке совпала с локальной `origin/main` (`4200bf9`). Изменения сохранены локально.
+- `git diff --check` и разовая проверка Python прошли. Сверены Markdown-ссылки, 55 задач и их зависимости, два Windows job и два локальных отчёта покрытия. Контрольный вызов `coverage report --fail-under=100` корректно завершился отказом при 97,69%.
 
 ## 30.12.2026 — SEC-00 / DONE / 0.1.0-dev
 

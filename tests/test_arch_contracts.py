@@ -2,8 +2,9 @@ import io
 import subprocess
 import sys
 import unittest
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from decimal import Decimal
+from pathlib import Path
 from uuid import uuid4
 
 from autopilot_studio import contracts as api
@@ -16,6 +17,13 @@ class FragmentedStream(io.BytesIO):
 
 
 class IpcTests(unittest.TestCase):
+    def test_reads_shared_hello_fixture(self):
+        fixture = Path(__file__).with_name("fixtures") / "ipc_hello_v1.hex"
+        frame = bytes.fromhex(fixture.read_text(encoding="ascii"))
+        stream = io.BytesIO(frame)
+        self.assertEqual(ipc.read(stream), ipc.Hello(1))
+        self.assertIsNone(ipc.read(stream))
+
     def test_operation_lookup_on_fresh_session_is_a_read_request(self):
         launch = ipc.Request(uuid4(), "launch", {})
         accepted = ipc.Accepted(launch.request_id, api.OperationId(uuid4()))
@@ -49,8 +57,14 @@ class IpcTests(unittest.TestCase):
         self.assertIsNone(ipc.read(stream))
 
     def test_invalid_frames(self):
-        for data in (b"\0", b"\0\0\0\0", b"\0\0\0\1\xff", b"\0\0\0\2{",
-                     b"\0\0\0\1{", b"\0\x10\0\1"):
+        for data in (
+            b"\0",
+            b"\0\0\0\0",
+            b"\0\0\0\1\xff",
+            b"\0\0\0\2{",
+            b"\0\0\0\1{",
+            b"\0\x10\0\1",
+        ):
             with self.subTest(data=data), self.assertRaises(ipc.ProtocolError):
                 ipc.read(io.BytesIO(data))
 
@@ -81,12 +95,15 @@ class IpcTests(unittest.TestCase):
         lookup = ipc.operation_status_request(uuid4(), operation)
         dispatcher = uuid4()
         for value in (
-            ipc.Accepted(uuid4(), operation), lookup,
+            ipc.Accepted(uuid4(), operation),
+            lookup,
             ipc.cancel_operation_request(uuid4(), operation),
             ipc.Event(dispatcher, 3, "operation_finished", {"state": "stopped"}, operation),
             ipc.Event(dispatcher, 4, "instance_changed", {}),
             ipc.Success(lookup.request_id, {"state": "stopped"}),
-            ipc.Failure(uuid4(), api.OperationError(api.ErrorCode.FRAME_MEMORY_LIMIT, "Лимит кадров")),
+            ipc.Failure(
+                uuid4(), api.OperationError(api.ErrorCode.FRAME_MEMORY_LIMIT, "Лимит кадров")
+            ),
             ipc.HelloResult(1),
             ipc.HelloResult(1, api.OperationError(api.ErrorCode.VERSION_MISMATCH, "Несовместимо")),
         ):
@@ -100,8 +117,11 @@ class IpcTests(unittest.TestCase):
             b'{"kind":"hello","payload":{"version":1e999}}',
             b'{"kind":"unknown","payload":{}}',
             b'{"kind":"request","payload":{"request_id":"bad","name":"get_operation","arguments":{}}}',
-            ('{"kind":"response","payload":{"request_id":"' + str(uuid4()) +
-             '","result":{},"error":{}}}').encode("utf-8"),
+            (
+                '{"kind":"response","payload":{"request_id":"'
+                + str(uuid4())
+                + '","result":{},"error":{}}}'
+            ).encode("utf-8"),
         ):
             with self.subTest(body=body), self.assertRaises(ipc.ProtocolError):
                 ipc.read(io.BytesIO(len(body).to_bytes(4, "big") + body))
@@ -115,13 +135,16 @@ class IpcTests(unittest.TestCase):
 class PublicContractTests(unittest.TestCase):
     def test_snapshot_detects_a_gap_or_dispatcher_restart(self):
         dispatcher = uuid4()
-        instance = api.InstanceStatus(api.InstanceId(uuid4()), api.ProjectId(uuid4()),
-                                      api.InstanceState.RUNNING)
+        instance = api.InstanceStatus(
+            api.InstanceId(uuid4()), api.ProjectId(uuid4()), api.InstanceState.RUNNING
+        )
         snapshot = api.InstanceSnapshot(dispatcher, 4, (instance,))
         self.assertTrue(snapshot.is_followed_by(api.InstanceEvent(dispatcher, 5, instance)))
-        for event in (api.InstanceEvent(dispatcher, 4, instance),
-                      api.InstanceEvent(dispatcher, 6, instance),
-                      api.InstanceEvent(uuid4(), 5, instance)):
+        for event in (
+            api.InstanceEvent(dispatcher, 4, instance),
+            api.InstanceEvent(dispatcher, 6, instance),
+            api.InstanceEvent(uuid4(), 5, instance),
+        ):
             self.assertFalse(snapshot.is_followed_by(event))
 
     def test_contracts_and_local_adapter_work_without_platform_or_ai_imports(self):
@@ -151,7 +174,9 @@ assert adapter.capabilities().operations == frozenset({'ocr'})
 assert adapter.execute('0').number == Decimal(0)
 assert ipc.VERSION == 1
 """
-        result = subprocess.run([sys.executable, "-B", "-c", script], capture_output=True, text=True)
+        result = subprocess.run(
+            [sys.executable, "-B", "-c", script], capture_output=True, text=True
+        )
         self.assertEqual(result.returncode, 0, result.stderr)
 
     def test_coordinate_origins_and_bounds(self):
@@ -179,8 +204,9 @@ assert ipc.VERSION == 1
 
     def test_frame_copy_and_dimensions(self):
         screen = api.CoordinateSpace(api.CoordinateOrigin.SCREEN)
-        ref = api.FrameRef(api.FrameId(uuid4()), datetime.now(timezone.utc),
-                           "desktop", api.Rect(0, 0, 2, 1, screen))
+        ref = api.FrameRef(
+            api.FrameId(uuid4()), datetime.now(UTC), "desktop", api.Rect(0, 0, 2, 1, screen)
+        )
         descriptor = api.FrameDescriptor(ref.frame_id, 2, 1, 8, 8)
         with self.assertRaises(ValueError):
             api.FrameDescriptor(ref.frame_id, 2, 1, 7, 7)
