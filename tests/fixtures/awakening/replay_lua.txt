@@ -1,0 +1,59 @@
+--lua
+-- BENCH-00. Change only this path to point at the synthetic cases.tsv.
+local inputPath = [[C:\bench00\cases.tsv]]
+local input = io.open(inputPath, "r")
+if not input then
+    log("BENCH FIXTURE_ERROR")
+    return
+end
+
+local expectedCase = 1
+for line in input:lines() do
+    local fields = {}
+    for field in line:gmatch("[^\t]+") do
+        local number = tonumber(field)
+        if not number then
+            input:close()
+            log("BENCH FIXTURE_ERROR")
+            return
+        end
+        fields[#fields + 1] = number
+    end
+    if #fields ~= 8 or fields[1] ~= expectedCase or expectedCase > 10 then
+        input:close()
+        log("BENCH FIXTURE_ERROR")
+        return
+    end
+
+    local panel = fields[2]
+    local agi, acc, usableRows = 0, 0, 0
+    local invalid = false
+    for column = 3, 7, 2 do
+        local kind, value = fields[column], fields[column + 1]
+        if kind == 1 then
+            agi = agi + value
+            usableRows = usableRows + 1
+        elseif kind == 2 then
+            acc = acc + value
+            usableRows = usableRows + 1
+        end
+        if kind < 0 or kind > 2 or value < 0 then
+            invalid = true
+        end
+    end
+
+    local decision = "RETRY"
+    if panel ~= 1 or usableRows == 0 or invalid then
+        decision, agi, acc = "REJECT", -1, -1
+    elseif agi > 20 or acc > 80 then
+        decision = "KEEP"
+    end
+    log(string.format("BENCH %d %s %d %d", expectedCase, decision, agi, acc))
+    expectedCase = expectedCase + 1
+end
+input:close()
+if expectedCase ~= 11 then
+    log("BENCH FIXTURE_ERROR")
+end
+--endlua
+end_script

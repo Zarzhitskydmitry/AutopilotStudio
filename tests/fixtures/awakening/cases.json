@@ -1,0 +1,229 @@
+{
+  "format": 1,
+  "frame_size": [
+    320,
+    144
+  ],
+  "coordinates": {
+    "panel_marker": [
+      32,
+      20
+    ],
+    "label_x": 32,
+    "plus_x": 136,
+    "digit_x": 148,
+    "digit_pitch": 12,
+    "row_y": 52,
+    "row_pitch": 24,
+    "glyph_height": 14
+  },
+  "thresholds": {
+    "AGI": 20,
+    "ACC": 80
+  },
+  "cases": [
+    {
+      "id": "01_below",
+      "frame": "frames/01_below.bmp",
+      "panel_present": true,
+      "rows": [
+        {
+          "stat": "AGI",
+          "text": "+19",
+          "value": 19
+        },
+        {
+          "stat": "ACC",
+          "text": "+79",
+          "value": 79
+        }
+      ],
+      "expected_totals": {
+        "AGI": 19,
+        "ACC": 79
+      },
+      "expected_decision": "RETRY"
+    },
+    {
+      "id": "02_equal",
+      "frame": "frames/02_equal.bmp",
+      "panel_present": true,
+      "rows": [
+        {
+          "stat": "AGI",
+          "text": "+20",
+          "value": 20
+        },
+        {
+          "stat": "ACC",
+          "text": "+80",
+          "value": 80
+        }
+      ],
+      "expected_totals": {
+        "AGI": 20,
+        "ACC": 80
+      },
+      "expected_decision": "RETRY"
+    },
+    {
+      "id": "03_agi_above",
+      "frame": "frames/03_agi_above.bmp",
+      "panel_present": true,
+      "rows": [
+        {
+          "stat": "AGI",
+          "text": "+21",
+          "value": 21
+        },
+        {
+          "stat": "ACC",
+          "text": "+79",
+          "value": 79
+        }
+      ],
+      "expected_totals": {
+        "AGI": 21,
+        "ACC": 79
+      },
+      "expected_decision": "KEEP"
+    },
+    {
+      "id": "04_acc_above",
+      "frame": "frames/04_acc_above.bmp",
+      "panel_present": true,
+      "rows": [
+        {
+          "stat": "AGI",
+          "text": "+12",
+          "value": 12
+        },
+        {
+          "stat": "ACC",
+          "text": "+105",
+          "value": 105
+        }
+      ],
+      "expected_totals": {
+        "AGI": 12,
+        "ACC": 105
+      },
+      "expected_decision": "KEEP"
+    },
+    {
+      "id": "05_sum_crosses",
+      "frame": "frames/05_sum_crosses.bmp",
+      "panel_present": true,
+      "rows": [
+        {
+          "stat": "AGI",
+          "text": "+20",
+          "value": 20
+        },
+        {
+          "stat": "AGI",
+          "text": "+1",
+          "value": 1
+        },
+        {
+          "stat": "ACC",
+          "text": "+80",
+          "value": 80
+        }
+      ],
+      "expected_totals": {
+        "AGI": 21,
+        "ACC": 80
+      },
+      "expected_decision": "KEEP"
+    },
+    {
+      "id": "06_zero",
+      "frame": "frames/06_zero.bmp",
+      "panel_present": true,
+      "rows": [
+        {
+          "stat": "AGI",
+          "text": "+0",
+          "value": 0
+        },
+        {
+          "stat": "ACC",
+          "text": "+10",
+          "value": 10
+        }
+      ],
+      "expected_totals": {
+        "AGI": 0,
+        "ACC": 10
+      },
+      "expected_decision": "RETRY"
+    },
+    {
+      "id": "07_both_above",
+      "frame": "frames/07_both_above.bmp",
+      "panel_present": true,
+      "rows": [
+        {
+          "stat": "AGI",
+          "text": "+25",
+          "value": 25
+        },
+        {
+          "stat": "ACC",
+          "text": "+101",
+          "value": 101
+        }
+      ],
+      "expected_totals": {
+        "AGI": 25,
+        "ACC": 101
+      },
+      "expected_decision": "KEEP"
+    },
+    {
+      "id": "08_one_missing",
+      "frame": "frames/08_one_missing.bmp",
+      "panel_present": true,
+      "rows": [
+        {
+          "stat": "AGI",
+          "text": "+22",
+          "value": 22
+        }
+      ],
+      "expected_totals": {
+        "AGI": 22,
+        "ACC": 0
+      },
+      "expected_decision": "KEEP"
+    },
+    {
+      "id": "09_unreadable",
+      "frame": "frames/09_unreadable.bmp",
+      "panel_present": true,
+      "rows": [
+        {
+          "stat": "AGI",
+          "text": "+21",
+          "value": 21
+        },
+        {
+          "stat": "ACC",
+          "text": "+8?",
+          "value": null
+        }
+      ],
+      "expected_totals": null,
+      "expected_decision": "REJECT"
+    },
+    {
+      "id": "10_panel_missing",
+      "frame": "frames/10_panel_missing.bmp",
+      "panel_present": false,
+      "rows": [],
+      "expected_totals": null,
+      "expected_decision": "REJECT"
+    }
+  ]
+}
