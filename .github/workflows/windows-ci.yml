@@ -58,6 +58,10 @@ jobs:
           python -m coverage report --include='*/input.py' --fail-under=95
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           python -m coverage report --include='*/_input_win32.py' --fail-under=95
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          python -m coverage report --include='*/input_queue.py' --fail-under=95
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          python -m coverage report --include='*/_hotkey_win32.py' --fail-under=95
       - name: Build and verify the installed wheel
         run: |
           python -m pip wheel --no-build-isolation --no-deps --wheel-dir dist .

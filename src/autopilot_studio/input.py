@@ -2,8 +2,10 @@
 
 import math
 import sys
+from collections.abc import Callable
 from dataclasses import dataclass, replace
 from enum import StrEnum
+from functools import partial
 from time import sleep
 from typing import Protocol
 
@@ -81,6 +83,7 @@ class ActiveInputAdapter(Protocol):
     def hit(self, point: Point) -> int | None: ...
     def cursor(self) -> Point: ...
     def send(self, events: tuple[InputEvent, ...]) -> int: ...
+    def is_down(self, event: InputEvent) -> bool: ...
 
 
 class BackgroundInputAdapter(Protocol):
@@ -108,54 +111,71 @@ class InputController:
         self._background = background
 
     def execute(self, command: Input) -> None:
-        if command.frame is not None:
-            raise WindowError(ErrorCode.STALE_FRAME, "Frame geometry cannot be verified yet")
-        window = command.window
         if command.mode is InputMode.BACKGROUND:
-            self._windows.inspect(window)
+            self._check_frame(command)
+            self._windows.inspect(command.window)
             if self._background is None or not self._background.supports(command):
                 raise WindowError(ErrorCode.UNSUPPORTED, "Background input unsupported for target")
             self._background.execute(command)
             return
-        if command.mode is not InputMode.ACTIVE:
-            raise _invalid("Unknown input mode")
-
-        baseline = self._windows.inspect(window)
-        steps = self._plan(window, command.action)
         pending: dict[tuple[EventKind, int], InputEvent] = {}
+
+        def send(events: tuple[InputEvent, ...], verify: Callable[[], None]) -> int:
+            verify()
+            sent = self._active.send(events)
+            for event in events[:sent]:
+                if event.kind in (EventKind.KEY, EventKind.BUTTON, EventKind.UNICODE):
+                    key = (event.kind, event.value)
+                    if event.up:
+                        pending.pop(key, None)
+                    else:
+                        pending[key] = replace(event, up=True)
+            return sent
+
         try:
-            for step in steps:
-                details = self._windows.inspect(window)
-                if (
-                    details.state in (WindowState.HIDDEN, WindowState.MINIMIZED)
-                    or self._active.foreground() != window.handle
-                    or details.bounds != baseline.bounds
-                    or details.client_screen_bounds != baseline.client_screen_bounds
-                    or details.window.dpi != baseline.window.dpi
-                    or (step.point is not None and self._active.hit(step.point) != window.handle)
-                ):
-                    raise WindowError(
-                        ErrorCode.TARGET_UNAVAILABLE, "Target focus or geometry changed"
-                    )
-                sent = self._active.send(step.events)
-                for event in step.events[:sent]:
-                    if event.kind in (EventKind.KEY, EventKind.BUTTON, EventKind.UNICODE):
-                        key = (event.kind, event.value)
-                        if event.up:
-                            pending.pop(key, None)
-                        else:
-                            pending[key] = replace(event, up=True)
-                if sent != len(step.events):
-                    raise WindowError(
-                        ErrorCode.TARGET_UNAVAILABLE, "Windows rejected some input events"
-                    )
-                if step.delay:
-                    sleep(step.delay)
+            self._execute_active(command, send, sleep)
         except BaseException:
             releases = tuple(reversed(tuple(pending.values())))
             if releases and self._active.send(releases) != len(releases):
                 raise WindowError(ErrorCode.TARGET_UNAVAILABLE, "Windows rejected input cleanup")
             raise
+
+    @staticmethod
+    def _check_frame(command: Input) -> None:
+        if command.frame is not None:
+            raise WindowError(ErrorCode.STALE_FRAME, "Frame geometry cannot be verified yet")
+
+    def _execute_active(
+        self,
+        command: Input,
+        send: Callable[[tuple[InputEvent, ...], Callable[[], None]], int],
+        wait: Callable[[float], None],
+    ) -> None:
+        self._check_frame(command)
+        if command.mode is not InputMode.ACTIVE:
+            raise _invalid("Unknown input mode")
+        window = command.window
+        baseline = self._windows.inspect(window)
+
+        def verify(point: Point | None) -> None:
+            details = self._windows.inspect(window)
+            if (
+                details.state in (WindowState.HIDDEN, WindowState.MINIMIZED)
+                or self._active.foreground() != window.handle
+                or details.bounds != baseline.bounds
+                or details.client_screen_bounds != baseline.client_screen_bounds
+                or details.window.dpi != baseline.window.dpi
+                or (point is not None and self._active.hit(point) != window.handle)
+            ):
+                raise WindowError(ErrorCode.TARGET_UNAVAILABLE, "Target focus or geometry changed")
+
+        for step in self._plan(window, command.action):
+            if send(step.events, partial(verify, step.point)) != len(step.events):
+                raise WindowError(
+                    ErrorCode.TARGET_UNAVAILABLE, "Windows rejected some input events"
+                )
+            if step.delay:
+                wait(step.delay)
 
     def _plan(self, window: Window, action: InputAction) -> tuple[_Step, ...]:
         if isinstance(action, (KeyPress, KeyChord, KeySequence)):

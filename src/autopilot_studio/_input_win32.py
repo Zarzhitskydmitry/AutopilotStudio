@@ -42,6 +42,7 @@ class _Input(c.Structure):
 
 
 _foreground = _api(_user, "GetForegroundWindow", w.HWND)
+_key_state = _api(_user, "GetAsyncKeyState", c.c_short, c.c_int)
 _metrics = _api(_user, "GetSystemMetrics", c.c_int, c.c_int)
 _send = _api(_user, "SendInput", w.UINT, w.UINT, c.POINTER(_Input), c.c_int)
 
@@ -65,6 +66,9 @@ class Win32Input:
     def send(self, events: tuple[InputEvent, ...]) -> int:
         native = (_Input * len(events))(*(_encode(event) for event in events))
         return int(_send(len(events), native, c.sizeof(_Input)))
+
+    def is_down(self, event: InputEvent) -> bool:
+        return event.kind is not EventKind.UNICODE and bool(_key_state(event.value) & 0x8000)
 
 
 def _encode(event: InputEvent) -> _Input:
