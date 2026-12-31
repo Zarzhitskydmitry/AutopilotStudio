@@ -41,6 +41,7 @@ jobs:
         env:
           PYTHONPATH: src
           RUN01_LIVE: '1'
+          RUN02_LOOPBACK: '1'
         run: |
           python -m coverage run -m unittest discover -s tests -v
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
@@ -95,6 +96,10 @@ jobs:
           python -m coverage report --include='*/_run_job.py' --fail-under=95
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           python -m coverage report --include='*/_script_worker.py' --fail-under=95
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          python -m coverage report --include='*/_project_state.py' --fail-under=95
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          python -m coverage report --include='*/project.py' --fail-under=95
       - name: Build and verify the installed wheel
         run: |
           python -m pip wheel --no-build-isolation --no-deps --wheel-dir dist .

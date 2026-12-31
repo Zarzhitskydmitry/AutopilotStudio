@@ -33,6 +33,12 @@ class OperationError:
     message: str
 
 
+class RunError(RuntimeError):
+    def __init__(self, code: ErrorCode, message: str) -> None:
+        super().__init__(message)
+        self.code = code
+
+
 class CoordinateOrigin(StrEnum):
     SCREEN = "screen"
     WINDOW = "window"

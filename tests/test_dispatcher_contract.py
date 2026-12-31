@@ -147,6 +147,8 @@ class DispatcherContractTests(unittest.TestCase):
                 "--project",
                 str(self.status.project_id),
                 "--trust",
+                "--grant",
+                "shared=read,subscribe",
             ],
             ["stop", str(self.instance), "--force"],
             ["pause", str(self.instance)],
@@ -162,10 +164,16 @@ class DispatcherContractTests(unittest.TestCase):
             for arguments in commands:
                 self.assertEqual(dispatcher.main(arguments), 0)
         self.assertTrue(client.call.call_args_list[0].args[1]["trusted"])
+        self.assertEqual(
+            client.call.call_args_list[0].args[1]["grants"], {"shared": ["read", "subscribe"]}
+        )
         self.assertTrue(client.call.call_args_list[1].args[1]["force"])
         with patch.object(dispatcher, "serve") as serve:
             self.assertEqual(dispatcher.main(["_serve", "--idle", "1"]), 0)
             serve.assert_called_once_with("runtime", idle=1)
+        with patch.object(dispatcher, "RuntimeClient") as unused, patch("builtins.print"):
+            self.assertEqual(dispatcher.main([*commands[0], "--grant", "shared=write"]), 1)
+            unused.assert_not_called()
         with (
             patch.object(
                 dispatcher, "RuntimeClient", side_effect=RunError(ErrorCode.UNSUPPORTED, "no")

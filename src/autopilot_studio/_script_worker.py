@@ -10,6 +10,7 @@ from typing import BinaryIO
 from uuid import UUID, uuid4
 
 from . import ipc
+from .contracts import ErrorCode, RunError
 
 _condition = Condition()
 _send_lock = Lock()
@@ -17,6 +18,7 @@ _writer: BinaryIO | None = None
 _pause: UUID | None = None
 _acknowledged: UUID | None = None
 _stopped = False
+_responses: dict[UUID, ipc.Success | ipc.Failure | None] = {}
 
 
 class _StopScript(SystemExit):
@@ -29,10 +31,12 @@ def _send(message: ipc.Message) -> None:
         ipc.write(_writer, message)
 
 
-def checkpoint() -> None:
+def checkpoint(*, managed_only: bool = True) -> None:
     with _condition:
         if _writer is None:
-            raise RuntimeError("Checkpoint is only available in a managed script")
+            if managed_only:
+                raise RuntimeError("Checkpoint is only available in a managed script")
+            return
         global _acknowledged
         while not _stopped and _pause is not None:
             if current_thread() is main_thread() and _acknowledged != _pause:
@@ -43,12 +47,45 @@ def checkpoint() -> None:
             raise _StopScript()
 
 
+def project_request(name: str, data: ipc.JsonObject) -> ipc.JsonObject:
+    checkpoint()
+    request_id = uuid4()
+    with _condition:
+        if len(_responses) >= 16:
+            raise RunError(ErrorCode.QUEUE_FULL, "Too many concurrent project requests")
+        _responses[request_id] = None
+    try:
+        try:
+            _send(ipc.Request(request_id, f"project.{name}", data))
+        except OSError as error:
+            raise RunError(ErrorCode.TARGET_UNAVAILABLE, "Project connection was lost") from error
+        with _condition:
+            _condition.wait_for(lambda: _stopped or _responses[request_id] is not None)
+            reply = _responses[request_id]
+            if reply is None:
+                raise _StopScript()
+        if isinstance(reply, ipc.Failure):
+            raise RunError(reply.error.code, reply.error.message)
+        assert isinstance(reply, ipc.Success)
+        return reply.result
+    finally:
+        with _condition:
+            del _responses[request_id]
+
+
 def _control(reader: BinaryIO) -> None:
     global _pause, _stopped
     try:
-        while isinstance(message := ipc.read(reader), ipc.Request):
+        while (message := ipc.read(reader)) is not None:
             with _condition:
-                if message.name == "pause":
+                if isinstance(message, (ipc.Success, ipc.Failure)):
+                    if message.request_id not in _responses:
+                        return
+                    _responses[message.request_id] = message
+                    _condition.notify_all()
+                elif not isinstance(message, ipc.Request):
+                    return
+                elif message.name == "pause":
                     _pause = message.request_id
                 elif message.name == "resume":
                     _pause = None

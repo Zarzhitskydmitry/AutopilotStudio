@@ -17,6 +17,7 @@ from typing import Self
 from uuid import UUID, uuid4
 
 from . import ipc
+from ._project_state import Grants, ProjectState
 from .contracts import (
     ErrorCode,
     InstanceId,
@@ -27,17 +28,12 @@ from .contracts import (
     OperationId,
     ProjectId,
 )
+from .contracts import RunError as RunError
 
 _TERMINAL = (InstanceState.STOPPED, InstanceState.FAILED)
 _ROOT = str(Path(__file__).resolve().parents[1])
 _BOOTSTRAP = "import sys; sys.path.insert(0,sys.argv[1]); from autopilot_studio._script_worker import main; sys.exit(main())"
 _CANCELLED = OperationError(ErrorCode.CANCELLED, "Worker command was superseded")
-
-
-class RunError(RuntimeError):
-    def __init__(self, code: ErrorCode, message: str) -> None:
-        super().__init__(message)
-        self.code = code
 
 
 @dataclass(frozen=True, slots=True)
@@ -47,6 +43,7 @@ class RunSpec:
     args: tuple[str, ...] = ()
     trusted: bool = False
     capture_output: bool = False
+    grants: Grants = ()
 
 
 @dataclass(frozen=True, slots=True)
@@ -131,6 +128,7 @@ class RunManager:
         self._operations: dict[OperationId, OperationStatus] = {}
         self._completed: OrderedDict[OperationId, float] = OrderedDict()
         self._events: deque[ipc.Event] = deque(maxlen=1024)
+        self._project_state = ProjectState()
         self._sequence = 0
         self._closed = False
 
@@ -426,6 +424,23 @@ class RunManager:
             if run.status.state == InstanceState.STARTING:
                 self._state(run, InstanceState.RUNNING)
                 self._finish(run.startup)
+        elif accepted.name.startswith("project.") and run.status.state not in (
+            InstanceState.STARTING,
+            InstanceState.STOPPING,
+        ):
+            request_id = accepted.request_id
+            try:
+                result = self._project_state.call(
+                    run.spec.project_id, run.spec.grants, accepted.name[8:], accepted.arguments
+                )
+                reply: ipc.Message = ipc.Success(request_id, result)
+            except RunError as denied:
+                reply = ipc.Failure(request_id, OperationError(denied.code, str(denied)))
+            except ValueError, ipc.ProtocolError:
+                reply = ipc.Failure(
+                    request_id, OperationError(ErrorCode.INVALID_REQUEST, "Invalid project request")
+                )
+            self._send_command(run, reply)
         elif accepted.name == "finished":
             error = accepted.arguments.get("exception")
             if not isinstance(error, str):

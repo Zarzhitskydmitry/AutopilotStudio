@@ -578,6 +578,44 @@ python -m autopilot_studio.dispatcher resume <InstanceId>
 python -m autopilot_studio.dispatcher stop <InstanceId> --force
 ```
 
+## Общие данные и синхронизация в RUN-02
+
+[`ProjectChannel`](src/autopilot_studio/project.py) работает в управляемом скрипте поверх назначенного ему канала. Диспетчер берёт UUID проекта и выданные права из контекста запуска по ADR-024. Для пространства можно отдельно выдать `read`, `write`, `publish` и `subscribe`. Отсутствие нужного права даёт `ACCESS_DENIED`. Права задаются при запуске через `RunSpec.grants` или `start --grant`. Запуск с этими правами по-прежнему требует явного подтверждения доверия. Доступ доверенного Python к ОС сохраняется, изоляция средствами ОС относится к SEC-02.
+
+- Общие JSON-значения хранятся в памяти диспетчера по паре «проект, пространство имён». Скрипты одного проекта могут читать данные после завершения или перезапуска другого скрипта. После завершения диспетчера значения и события теряются. Для долговременных данных доверенный скрипт может использовать файлы или SQLite.
+- `read(key)` возвращает значение с ревизией или `None` для отсутствующего ключа. `compare_exchange(key, revision, value)` атомарно заменяет наблюдавшуюся ревизию и возвращает новую. `revision=None` означает создание при отсутствии ключа. Результат `None` означает конфликт. Можно перечитать данные и повторить вычисление. `delete(key, revision)` удаляет только указанную ревизию. Ревизии в пространстве возрастают, в том числе после удаления и повторного создания ключа.
+- `publish(topic, value)` добавляет событие с очередным номером. `cursor()` возвращает текущую позицию пространства, а `wait_event(after, timeout=…)` возвращает следующее сохранённое событие. Каждый подписчик ведёт свою позицию. Передавать курсор нужно в исходное пространство того же диспетчера. При выходе за сохранённую историю возвращается `INVALID_REQUEST`. Можно прочитать текущие значения и заново начать чтение событий.
+- `sleep` и `sleep_async` используют монотонный таймер. `wait_event` и `wait_event_async` возвращают `None` при истечении времени и проверяют `threading.Event` для явной отмены. Отмена через этот флаг даёт `CANCELLED`. Асинхронные варианты поддерживают отмену задачи asyncio. Между короткими запросами к диспетчеру ожидание отдаёт управление на срок до 50 мс. Эти точки также обрабатывают паузу и остановку скрипта. Монотонный срок продолжает идти во время паузы.
+- На диспетчер выделено до 64 пространств. В каждом допустимы 128 ключей и 128 последних событий. Размер кадра с одним JSON-значением ограничен 8 КиБ. Один рабочий процесс может одновременно ожидать ответы на 16 запросов. Полезные нагрузки общих данных и событий не добавляются в журнал диспетчера.
+
+Два запуска с одинаковым UUID проекта и правами для пространства `shared` могут обменяться результатом. Выдавайте каждому только нужные действия.
+
+```powershell
+python -m autopilot_studio.dispatcher start .\producer.py --project <UUID> --trust --grant shared=write,publish
+python -m autopilot_studio.dispatcher start .\consumer.py --project <UUID> --trust --grant shared=read,subscribe
+```
+
+```python
+# producer.py
+from autopilot_studio.project import ProjectChannel
+
+channel = ProjectChannel("shared")
+if channel.compare_exchange("result", None, {"count": 42}) is not None:
+    channel.publish("ready", "result")
+```
+
+```python
+# consumer.py
+from autopilot_studio.project import ProjectChannel
+
+channel = ProjectChannel("shared")
+event = channel.wait_event(0, timeout=5)
+if event is not None and isinstance(event.value, str):
+    entry = channel.read(event.value)
+    if entry is not None:
+        print(entry.value)
+```
+
 ## Жизненный цикл экземпляра
 
 ```mermaid

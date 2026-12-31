@@ -11,6 +11,7 @@ from uuid import uuid4
 
 from autopilot_studio import _script_worker as worker
 from autopilot_studio import ipc
+from autopilot_studio.contracts import ErrorCode, OperationError, RunError
 from autopilot_studio.runtime import checkpoint
 
 
@@ -21,6 +22,7 @@ class WorkerProtocolTests(unittest.TestCase):
             ("_pause", None),
             ("_acknowledged", None),
             ("_stopped", False),
+            ("_responses", {}),
         ):
             self.enterContext(patch.object(worker, name, value))
         self.enterContext(patch.object(worker.sys, "argv", ["worker"]))
@@ -55,6 +57,53 @@ class WorkerProtocolTests(unittest.TestCase):
             worker._writer.seek(0)
             self.assertEqual(ipc.read(worker._writer), ipc.Success(resume.request_id, {}))
         worker._control(io.BytesIO(b"\x00"))
+
+    def test_project_request_correlates_replies_and_releases_slots(self):
+        worker._writer = io.BytesIO()
+        denial = OperationError(ErrorCode.ACCESS_DENIED, "denied")
+        for reply in (ipc.Success(uuid4(), {"sequence": 3}), ipc.Failure(uuid4(), denial)):
+            with (
+                self.subTest(reply=reply),
+                patch.object(worker, "uuid4", return_value=reply.request_id),
+            ):
+
+                def sent(request):
+                    self.assertEqual(request.name, "project.cursor")
+                    worker._control(io.BytesIO(ipc.encode(reply)))
+
+                worker._stopped = False
+                with patch.object(worker, "_send", side_effect=sent):
+                    if isinstance(reply, ipc.Success):
+                        self.assertEqual(worker.project_request("cursor", {}), reply.result)
+                    else:
+                        with self.assertRaises(RunError) as rejected:
+                            worker.project_request("cursor", {})
+                        self.assertEqual(rejected.exception.code, ErrorCode.ACCESS_DENIED)
+                self.assertFalse(worker._responses)
+        worker._stopped = False
+        with patch.object(worker, "_send", side_effect=OSError):
+            with self.assertRaises(RunError) as unavailable:
+                worker.project_request("cursor", {})
+        self.assertEqual(unavailable.exception.code, ErrorCode.TARGET_UNAVAILABLE)
+        with patch.object(worker, "_responses", {uuid4(): None for _ in range(16)}):
+            with self.assertRaises(RunError) as saturated:
+                worker.project_request("cursor", {})
+        self.assertEqual(saturated.exception.code, ErrorCode.QUEUE_FULL)
+
+    def test_unmatched_reply_and_stop_cancel_pending_request(self):
+        worker._writer = io.BytesIO()
+        stray = ipc.Success(uuid4(), {})
+        stop = ipc.Request(uuid4(), "stop", {})
+        for reply in (stray, stop, ipc.Hello(ipc.VERSION)):
+            worker._stopped = False
+            with patch.object(
+                worker,
+                "_send",
+                side_effect=lambda _: worker._control(io.BytesIO(ipc.encode(reply))),
+            ):
+                with self.assertRaises(SystemExit):
+                    worker.project_request("cursor", {})
+            self.assertFalse(worker._responses)
 
     def test_worker_waits_for_begin_and_reports_only_error_kind(self):
         script = str(Path.cwd() / "fixture.py")

@@ -12,6 +12,7 @@ from typing import Self
 from uuid import UUID, uuid4
 
 from . import ipc
+from ._project_state import parse_grants
 from .contracts import ErrorCode, InstanceId, InstanceState, OperationError, OperationId, ProjectId
 from .runtime import RunError, RunManager, RunSpec, _timeout, status_fields
 
@@ -237,7 +238,7 @@ def _dispatch(manager: RunManager, request: ipc.Request) -> ipc.Success | ipc.Ac
     name, data, request_id = request.name, request.arguments, request.request_id
     match name:
         case "start":
-            _fields(data, {"script", "project_id"}, {"args", "trusted", "capture_output"})
+            _fields(data, {"script", "project_id"}, {"args", "trusted", "capture_output", "grants"})
             argv = data.get("args", [])
             if not isinstance(argv, list):
                 raise ValueError("Script arguments must be a list")
@@ -248,6 +249,7 @@ def _dispatch(manager: RunManager, request: ipc.Request) -> ipc.Success | ipc.Ac
                     tuple(_text(value, empty=True) for value in argv),
                     _flag(data.get("trusted", False)),
                     _flag(data.get("capture_output", False)),
+                    parse_grants(data.get("grants", {})),
                 )
             )
             return ipc.Accepted(request_id, operation)
@@ -382,6 +384,7 @@ def main(argv: list[str] | None = None) -> int:
         "--capture-output", action="store_true", help="keep script output in its in-memory journal"
     )
     start.add_argument("--arg", action="append", default=[])
+    start.add_argument("--grant", action="append", default=[], metavar="NAMESPACE=RIGHT,RIGHT")
     commands.add_parser("snapshot")
     for name in ("pause", "resume", "stop", "restart", "info", "journal"):
         command = commands.add_parser(name)
@@ -400,6 +403,14 @@ def main(argv: list[str] | None = None) -> int:
             return 0
         data: ipc.JsonObject = {}
         if arguments.command == "start":
+            grants: ipc.JsonObject = {}
+            for grant in arguments.grant:
+                namespace, separator, rights = grant.partition("=")
+                if not separator or namespace in grants:
+                    raise ValueError(
+                        "Expected one grant per namespace in NAMESPACE=RIGHT,RIGHT form"
+                    )
+                grants[namespace] = rights.split(",")
             data = {
                 "script": str(arguments.script.resolve()),
                 "project_id": str(arguments.project),
@@ -407,6 +418,9 @@ def main(argv: list[str] | None = None) -> int:
                 "capture_output": arguments.capture_output,
                 "args": arguments.arg,
             }
+            if grants:
+                parse_grants(grants)
+                data["grants"] = grants
         elif arguments.command in ("get_operation", "cancel_operation"):
             data["operation_id"] = str(arguments.operation_id)
         elif arguments.command == "events":

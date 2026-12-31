@@ -136,7 +136,14 @@ class DispatcherTests(unittest.TestCase):
         from json import loads
 
         script = self.directory / "run.py"
-        script.write_text("print('CLI fixture')\n", encoding="utf-8")
+        script.write_text(
+            "from autopilot_studio.project import ProjectChannel\n"
+            "channel = ProjectChannel('shared')\n"
+            "assert channel.compare_exchange('flag', None, True) == 1\n"
+            "assert channel.read('flag').value is True\n"
+            "print('CLI fixture')\n",
+            encoding="utf-8",
+        )
         with self.service(), self.connect() as client:
             result = subprocess.run(
                 [
@@ -152,6 +159,8 @@ class DispatcherTests(unittest.TestCase):
                     "--project",
                     str(uuid4()),
                     "--capture-output",
+                    "--grant",
+                    "shared=read,write",
                 ],
                 check=True,
                 capture_output=True,
