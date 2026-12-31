@@ -1,0 +1,50 @@
+// BENCH-00. Change only this path to point at the synthetic cases.tsv.
+set $inputPath "C:\bench00\cases.tsv"
+load_array %cases $inputPath
+set #caseCount size(%cases)
+if #caseCount != 10
+    log BENCH FIXTURE_ERROR
+    end_script
+end_if
+
+for #row 1 #caseCount 1
+    set #caseId %cases[#row 1]
+    if #caseId != #row
+        log BENCH FIXTURE_ERROR
+        end_script
+    end_if
+    set #panel %cases[#row 2]
+    set #agi 0
+    set #acc 0
+    set #usableRows 0
+    set #invalid 0
+    for #column 3 7 2
+        set #kind %cases[#row #column]
+        set #valueColumn #column + 1
+        set #value %cases[#row #valueColumn]
+        if #kind = 1
+            set #agi #agi + #value
+            set #usableRows #usableRows + 1
+        end_if
+        if #kind = 2
+            set #acc #acc + #value
+            set #usableRows #usableRows + 1
+        end_if
+        if (#kind < 0) or (#kind > 2) or (#value < 0)
+            set #invalid 1
+        end_if
+    end_for
+
+    set $decision "RETRY"
+    if (#panel != 1) or (#usableRows = 0) or (#invalid = 1)
+        set $decision "REJECT"
+        set #agi -1
+        set #acc -1
+    else
+        if (#agi > 20) or (#acc > 80)
+            set $decision "KEEP"
+        end_if
+    end_if
+    log BENCH #caseId $decision #agi #acc
+end_for
+end_script
