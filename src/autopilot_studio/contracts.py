@@ -92,6 +92,8 @@ class FrameRef:
     captured_at: datetime
     source: str
     bounds: Rect
+    window_id: UUID | None = None
+    dpi: int | None = None
 
 
 @dataclass(frozen=True, slots=True)

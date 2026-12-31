@@ -1,0 +1,424 @@
+"""Local capture, bounded reuse of frames, and explicit export."""
+
+import math
+import sys
+from collections import OrderedDict
+from collections.abc import Callable, Iterator
+from contextlib import contextmanager
+from dataclasses import dataclass
+from datetime import datetime, timezone
+from pathlib import Path
+from threading import TIMEOUT_MAX, Condition, Event, Lock, Thread
+from time import monotonic
+from types import TracebackType
+from typing import Protocol, Self
+from uuid import uuid4
+
+from .contracts import (
+    CoordinateOrigin,
+    CoordinateSpace,
+    ErrorCode,
+    Frame,
+    FrameDescriptor,
+    FrameId,
+    FrameRef,
+    InstanceId,
+    Rect,
+    Window,
+)
+from .windows import WindowDetails, WindowError, WindowManager, WindowState
+
+_SCREEN = CoordinateSpace(CoordinateOrigin.SCREEN)
+_MIB = 1024 * 1024
+
+
+class CaptureError(WindowError):
+    """Capture or frame storage failure with an application error code."""
+
+
+class CaptureBackend(Protocol):
+    def desktop(self) -> Rect: ...
+    def monitors(self) -> tuple[Rect, ...]: ...
+    def window_bounds(self, handle: int) -> Rect: ...
+    def verify_window(self, handle: int, bounds: Rect) -> None: ...
+    def grab(self, bounds: Rect) -> bytes: ...
+
+
+@dataclass(slots=True)
+class _CachedFrame:
+    owner: InstanceId
+    frame: Frame
+    expires: float
+    pins: int = 0
+    revoked: bool = False
+
+
+@dataclass(frozen=True, slots=True)
+class _Target:
+    bounds: Rect
+    source: str
+    source_bounds: Rect
+    window_details: WindowDetails | None = None
+
+
+class CaptureService:
+    """One local capture service per dispatcher. Call close to retire its frame store."""
+
+    def __init__(
+        self,
+        windows: WindowManager,
+        backend: CaptureBackend | None = None,
+        *,
+        total_bytes: int = 256 * _MIB,
+        owner_bytes: int = 64 * _MIB,
+        ttl: float = 10,
+        max_fps: float = 30,
+    ) -> None:
+        if not 0 < owner_bytes <= total_bytes or not math.isfinite(ttl) or ttl <= 0:
+            raise ValueError("Invalid frame memory limits or lifetime")
+        if not math.isfinite(max_fps) or max_fps <= 0 or not math.isfinite(1 / max_fps):
+            raise ValueError("Expected finite positive FPS")
+        if backend is None:
+            if sys.platform != "win32":
+                raise CaptureError(ErrorCode.UNSUPPORTED, "GDI capture requires Windows")
+            from ._capture_win32 import GDICapture
+
+            backend = GDICapture()
+        self._windows = windows
+        self._backend = backend
+        self._total_limit = total_bytes
+        self._owner_limit = owner_bytes
+        self._ttl = ttl
+        self._interval = 1 / max_fps
+        self._next_capture = 0.0
+        self._capture_lock = Lock()
+        self._condition = Condition()
+        self._frames: OrderedDict[FrameId, _CachedFrame] = OrderedDict()
+        self._reserved = 0
+        self._stopped: set[InstanceId] = set()
+        self._closed = False
+        self._reaper = Thread(target=self._expire, name="frame-expiry", daemon=True)
+        self._reaper.start()
+
+    def __enter__(self) -> Self:
+        return self
+
+    def __exit__(
+        self,
+        exc_type: type[BaseException] | None,
+        exc_value: BaseException | None,
+        traceback: TracebackType | None,
+    ) -> None:
+        self.close()
+
+    @property
+    def cached_bytes(self) -> int:
+        with self._condition:
+            self._purge()
+            return self._reserved + sum(
+                entry.frame.descriptor.size_bytes for entry in self._frames.values()
+            )
+
+    def monitors(self) -> tuple[Rect, ...]:
+        return self._backend.monitors()
+
+    def capture(
+        self,
+        owner: InstanceId,
+        *,
+        window: Window | None = None,
+        area: Rect | None = None,
+        monitor: Rect | None = None,
+        client_only: bool = False,
+        timeout: float | None = None,
+        cancel: Event | None = None,
+    ) -> FrameRef:
+        if timeout is not None and (not math.isfinite(timeout) or timeout <= 0):
+            raise ValueError("Capture timeout must be finite and positive")
+        deadline = math.inf if timeout is None else monotonic() + timeout
+        cancel = Event() if cancel is None else cancel
+
+        def check() -> None:
+            with self._condition:
+                self._check_owner(owner)
+            if cancel.is_set():
+                raise CaptureError(ErrorCode.CANCELLED, "Capture was cancelled")
+            if monotonic() >= deadline:
+                raise CaptureError(ErrorCode.EXECUTION_TIMEOUT, "Capture deadline expired")
+
+        while True:
+            check()
+            if self._capture_lock.acquire(timeout=min(0.02, max(0, deadline - monotonic()))):
+                break
+        try:
+            while (remaining := self._next_capture - monotonic()) > 0:
+                check()
+                cancel.wait(min(remaining, 0.02, max(0, deadline - monotonic())))
+            check()
+            try:
+                target = self._target(window, area, monitor, client_only)
+                bounds = target.bounds
+                details = target.window_details
+                stride = bounds.width * 4
+                size = stride * bounds.height
+                check()
+                with self._reservation(owner, size):
+                    if window is not None:
+                        self._backend.verify_window(window.handle, bounds)
+                    check()
+                    self._next_capture = monotonic() + self._interval
+                    pixels = self._backend.grab(bounds)
+                    captured_at = datetime.now(timezone.utc)
+                    captured = monotonic()
+                    check()
+                    if window is not None and details is not None:
+                        self._verify_target(window, target, details, client_only)
+                    elif self._backend.desktop() != target.source_bounds or (
+                        monitor is not None and monitor not in self.monitors()
+                    ):
+                        raise CaptureError(ErrorCode.TARGET_UNAVAILABLE, "Desktop geometry changed")
+                    if len(pixels) != size:
+                        raise CaptureError(
+                            ErrorCode.TARGET_UNAVAILABLE, "Incomplete GDI pixel buffer"
+                        )
+                    ref = FrameRef(
+                        FrameId(uuid4()),
+                        captured_at,
+                        target.source,
+                        bounds,
+                        window.window_id if window is not None else None,
+                        details.window.dpi if details is not None else None,
+                    )
+                    frame = Frame(
+                        ref,
+                        FrameDescriptor(ref.frame_id, bounds.width, bounds.height, stride, size),
+                        pixels,
+                    )
+                    with self._condition:
+                        check()
+                        self._frames[ref.frame_id] = _CachedFrame(
+                            owner, frame, captured + self._ttl
+                        )
+                        self._reserved = 0
+                        self._condition.notify_all()
+                    return ref
+            except WindowError as error:
+                if isinstance(error, CaptureError):
+                    raise
+                raise CaptureError(error.code, str(error)) from error
+        finally:
+            self._capture_lock.release()
+
+    @contextmanager
+    def borrow(self, owner: InstanceId, ref: FrameRef) -> Iterator[Frame]:
+        with self._condition:
+            entry = self._entry(owner, ref)
+            entry.pins += 1
+            self._frames.move_to_end(ref.frame_id)
+        try:
+            yield entry.frame
+        finally:
+            with self._condition:
+                entry.pins -= 1
+                self._purge()
+                self._condition.notify_all()
+
+    def describe(self, owner: InstanceId, ref: FrameRef) -> FrameDescriptor:
+        with self.borrow(owner, ref) as frame:
+            return frame.descriptor
+
+    def pixels(self, owner: InstanceId, ref: FrameRef) -> bytes:
+        with self.borrow(owner, ref) as frame:
+            return memoryview(frame.pixels).tobytes()
+
+    def changed(self, owner: InstanceId, previous: FrameRef, current: FrameRef) -> bool:
+        with self.borrow(owner, previous) as before, self.borrow(owner, current) as after:
+            return (
+                before.ref.source,
+                before.ref.bounds,
+                before.ref.window_id,
+                before.ref.dpi,
+                before.pixels,
+            ) != (
+                after.ref.source,
+                after.ref.bounds,
+                after.ref.window_id,
+                after.ref.dpi,
+                after.pixels,
+            )
+
+    def export(
+        self,
+        owner: InstanceId,
+        ref: FrameRef,
+        path: Path,
+        *,
+        authorize: Callable[[Path], bool] | None = None,
+    ) -> None:
+        with self.borrow(owner, ref) as frame:
+            destination = path.resolve()
+            if authorize is None or not authorize(destination):
+                raise CaptureError(
+                    ErrorCode.ACCESS_DENIED, "Frame export needs a destination grant"
+                )
+            if sys.platform != "win32":
+                raise CaptureError(ErrorCode.UNSUPPORTED, "GDI+ export requires Windows")
+            from ._image_win32 import save_frame
+
+            save_frame(frame, destination)
+
+    def release(self, owner: InstanceId, ref: FrameRef) -> None:
+        with self._condition:
+            self._entry(owner, ref).revoked = True
+            self._purge()
+            self._condition.notify_all()
+
+    def release_owner(self, owner: InstanceId) -> None:
+        with self._condition:
+            self._stopped.add(owner)
+            for entry in self._frames.values():
+                if entry.owner == owner:
+                    entry.revoked = True
+            self._purge()
+            self._condition.notify_all()
+
+    def close(self) -> None:
+        with self._condition:
+            self._closed = True
+            self._purge()
+            self._condition.notify_all()
+        self._reaper.join()
+        # A synchronous GDI copy may still be returning after cancellation.
+        with self._capture_lock:
+            pass
+
+    def _target(
+        self, window: Window | None, area: Rect | None, monitor: Rect | None, client_only: bool
+    ) -> _Target:
+        if window is not None:
+            if monitor is not None:
+                raise CaptureError(ErrorCode.INVALID_REQUEST, "Select a window or a monitor")
+            details = self._windows.inspect(window)
+            base = self._visible_bounds(window, details, client_only)
+            if area is not None:
+                area = self._windows.convert_rect(window, area, _SCREEN)
+            return _Target(_validate_area(base, area), "gdi:window", base, details)
+        if client_only:
+            raise CaptureError(ErrorCode.INVALID_REQUEST, "Client geometry requires a window")
+        desktop = self._backend.desktop()
+        if monitor is not None:
+            if monitor not in self.monitors():
+                raise CaptureError(ErrorCode.TARGET_UNAVAILABLE, "Monitor is unavailable")
+            return _Target(_validate_area(monitor, area), "gdi:monitor", desktop)
+        source = "gdi:area" if area is not None else "gdi:desktop"
+        return _Target(_validate_area(desktop, area), source, desktop)
+
+    def _visible_bounds(self, window: Window, details: WindowDetails, client_only: bool) -> Rect:
+        if details.state in (WindowState.HIDDEN, WindowState.MINIMIZED):
+            raise CaptureError(ErrorCode.TARGET_UNAVAILABLE, "Window is hidden or minimized")
+        if client_only:
+            assert details.client_screen_bounds is not None
+            return details.client_screen_bounds
+        return self._backend.window_bounds(window.handle)
+
+    def _verify_target(
+        self, window: Window, target: _Target, before: WindowDetails, client_only: bool
+    ) -> None:
+        after = self._windows.inspect(window)
+        current = self._visible_bounds(window, after, client_only)
+        if (before.window, before.bounds, before.client_screen_bounds) != (
+            after.window,
+            after.bounds,
+            after.client_screen_bounds,
+        ) or current != target.source_bounds:
+            raise CaptureError(ErrorCode.TARGET_UNAVAILABLE, "Window geometry or DPI changed")
+        self._backend.verify_window(window.handle, target.bounds)
+
+    def _check_owner(self, owner: InstanceId) -> None:
+        if self._closed or owner in self._stopped:
+            raise CaptureError(ErrorCode.CANCELLED, "Frame access was stopped")
+
+    def _entry(self, owner: InstanceId, ref: FrameRef) -> _CachedFrame:
+        self._check_owner(owner)
+        self._purge()
+        entry = self._frames.get(ref.frame_id)
+        if entry is None or entry.revoked or entry.expires <= monotonic() or entry.frame.ref != ref:
+            raise CaptureError(ErrorCode.STALE_FRAME, "Frame reference is no longer available")
+        if entry.owner != owner:
+            raise CaptureError(ErrorCode.ACCESS_DENIED, "Frame belongs to another instance")
+        return entry
+
+    @contextmanager
+    def _reservation(self, owner: InstanceId, size: int) -> Iterator[None]:
+        with self._condition:
+            self._check_owner(owner)
+            self._purge()
+            own = sum(
+                e.frame.descriptor.size_bytes for e in self._frames.values() if e.owner == owner
+            )
+            total = sum(e.frame.descriptor.size_bytes for e in self._frames.values())
+            victims: set[FrameId] = set()
+            for key, entry in self._frames.items():
+                if own <= self._owner_limit - size:
+                    break
+                if entry.owner == owner and not entry.pins:
+                    victims.add(key)
+                    own -= entry.frame.descriptor.size_bytes
+                    total -= entry.frame.descriptor.size_bytes
+            for key, entry in self._frames.items():
+                if total <= self._total_limit - size:
+                    break
+                if key not in victims and not entry.pins:
+                    victims.add(key)
+                    total -= entry.frame.descriptor.size_bytes
+            if own + size > self._owner_limit or total + size > self._total_limit:
+                raise CaptureError(ErrorCode.FRAME_MEMORY_LIMIT, "Frame memory limit reached")
+            for key in victims:
+                del self._frames[key]
+            self._reserved = size
+        try:
+            yield
+        finally:
+            with self._condition:
+                self._reserved = 0
+                self._condition.notify_all()
+
+    def _purge(self) -> None:
+        now = monotonic()
+        expired = [
+            key
+            for key, entry in self._frames.items()
+            if not entry.pins and (self._closed or entry.revoked or entry.expires <= now)
+        ]
+        for key in expired:
+            del self._frames[key]
+
+    def _expire(self) -> None:
+        with self._condition:
+            while not self._closed:
+                self._purge()
+                next_expiry = min(
+                    (entry.expires for entry in self._frames.values() if not entry.pins),
+                    default=math.inf,
+                )
+                timeout = (
+                    None
+                    if next_expiry == math.inf
+                    else min(TIMEOUT_MAX, max(0, next_expiry - monotonic()))
+                )
+                self._condition.wait(timeout)
+
+
+def _contains(outer: Rect, inner: Rect) -> bool:
+    return (
+        outer.space == inner.space
+        and outer.left <= inner.left <= inner.left + inner.width <= outer.left + outer.width
+        and outer.top <= inner.top <= inner.top + inner.height <= outer.top + outer.height
+    )
+
+
+def _validate_area(base: Rect, area: Rect | None) -> Rect:
+    bounds = base if area is None else area
+    if not bounds.width or not bounds.height or not _contains(base, bounds):
+        raise CaptureError(ErrorCode.INVALID_REQUEST, "Capture area is empty or outside its source")
+    return bounds
