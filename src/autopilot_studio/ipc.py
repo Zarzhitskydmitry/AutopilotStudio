@@ -3,7 +3,7 @@
 import json
 import math
 from dataclasses import dataclass
-from typing import BinaryIO, TypeAlias
+from typing import Protocol, TypeAlias
 from uuid import UUID
 
 from .contracts import ErrorCode, OperationError, OperationId
@@ -64,6 +64,25 @@ class Event:
 
 
 Message = Hello | HelloResult | Request | Success | Accepted | Failure | Event
+
+
+class Reader(Protocol):
+    def read(self, size: int, /) -> bytes: ...
+
+
+class Writer(Protocol):
+    def write(self, data: bytes, /) -> int: ...
+    def flush(self) -> None: ...
+
+
+def write(stream: Writer, message: Message) -> None:
+    data = encode(message)
+    while data:
+        written = stream.write(data)
+        if not written:
+            raise OSError("IPC stream did not accept the frame")
+        data = data[written:]
+    stream.flush()
 
 
 def operation_status_request(request_id: UUID, operation_id: OperationId) -> Request:
@@ -202,7 +221,7 @@ def _finite_float(value: str) -> float:
     return number
 
 
-def _read_exact(stream: BinaryIO, size: int, *, allow_eof: bool = False) -> bytes:
+def _read_exact(stream: Reader, size: int, *, allow_eof: bool = False) -> bytes:
     result = bytearray()
     while len(result) < size:
         chunk = stream.read(size - len(result))
@@ -214,7 +233,7 @@ def _read_exact(stream: BinaryIO, size: int, *, allow_eof: bool = False) -> byte
     return bytes(result)
 
 
-def read(stream: BinaryIO) -> Message | None:
+def read(stream: Reader) -> Message | None:
     """Read one frame from a blocking stream. Return None at a clean EOF."""
     header = _read_exact(stream, 4, allow_eof=True)
     if not header:

@@ -1,0 +1,100 @@
+"""Windows ownership and cleanup for a single script process tree."""
+
+import ctypes as c
+from ctypes import wintypes as w
+from subprocess import Popen
+from time import monotonic, sleep
+
+from ._win32 import _api, _kernel
+
+_create = _api(_kernel, "CreateJobObjectW", w.HANDLE, c.c_void_p, w.LPCWSTR)
+_set = _api(_kernel, "SetInformationJobObject", w.BOOL, w.HANDLE, c.c_int, c.c_void_p, w.DWORD)
+_query = _api(
+    _kernel, "QueryInformationJobObject", w.BOOL, w.HANDLE, c.c_int, c.c_void_p, w.DWORD, c.c_void_p
+)
+_assign = _api(_kernel, "AssignProcessToJobObject", w.BOOL, w.HANDLE, w.HANDLE)
+_open = _api(_kernel, "OpenProcess", w.HANDLE, w.DWORD, w.BOOL, w.DWORD)
+_terminate = _api(_kernel, "TerminateJobObject", w.BOOL, w.HANDLE, w.UINT)
+_close = _api(_kernel, "CloseHandle", w.BOOL, w.HANDLE)
+
+
+class _BasicLimit(c.Structure):
+    _fields_ = [
+        ("process_time", c.c_int64),
+        ("job_time", c.c_int64),
+        ("flags", w.DWORD),
+        ("min_working_set", c.c_size_t),
+        ("max_working_set", c.c_size_t),
+        ("active_limit", w.DWORD),
+        ("affinity", c.c_size_t),
+        ("priority", w.DWORD),
+        ("scheduling", w.DWORD),
+    ]
+
+
+class _ExtendedLimit(c.Structure):
+    _fields_ = [
+        ("basic", _BasicLimit),
+        ("io", c.c_uint64 * 6),
+        ("process_memory", c.c_size_t),
+        ("job_memory", c.c_size_t),
+        ("peak_process_memory", c.c_size_t),
+        ("peak_job_memory", c.c_size_t),
+    ]
+
+
+class _Accounting(c.Structure):
+    _fields_ = [
+        ("user_time", c.c_int64),
+        ("kernel_time", c.c_int64),
+        ("period_user", c.c_int64),
+        ("period_kernel", c.c_int64),
+        ("page_faults", w.DWORD),
+        ("total", w.DWORD),
+        ("active", w.DWORD),
+        ("terminated", w.DWORD),
+    ]
+
+
+class ProcessJob:
+    def __init__(self, pid: int) -> None:
+        self._handle = _create(None, None)
+        if not self._handle:
+            raise c.WinError(c.get_last_error())
+        try:
+            limits = _ExtendedLimit()
+            limits.basic.flags = 0x2000  # JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE
+            if not _set(self._handle, 9, c.byref(limits), c.sizeof(limits)):
+                raise c.WinError(c.get_last_error())
+            process = _open(0x101, False, pid)  # PROCESS_SET_QUOTA | PROCESS_TERMINATE
+            if not process:
+                raise c.WinError(c.get_last_error())
+            try:
+                if not _assign(self._handle, process):
+                    raise c.WinError(c.get_last_error())
+            finally:
+                _close(process)
+        except BaseException:
+            self.close()
+            raise
+
+    def close(self) -> None:
+        if self._handle:
+            _close(self._handle)
+            self._handle = None
+
+    def active(self) -> int:
+        info = _Accounting()
+        if not _query(self._handle, 1, c.byref(info), c.sizeof(info), None):
+            raise c.WinError(c.get_last_error())
+        return int(info.active)
+
+    def cleanup(self, process: Popen[bytes], timeout: float) -> None:
+        deadline = monotonic() + timeout
+        if self.active() and not _terminate(self._handle, 1):
+            raise c.WinError(c.get_last_error())
+        process.wait(timeout=max(0, deadline - monotonic()))
+        while self.active():
+            if monotonic() >= deadline:
+                raise TimeoutError("Process tree cleanup was not confirmed")
+            sleep(0.01)
