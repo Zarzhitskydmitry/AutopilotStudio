@@ -24,6 +24,7 @@ class ErrorCode(StrEnum):
     QUEUE_FULL = "queue_full"
     CANCELLED = "cancelled"
     EXECUTION_TIMEOUT = "execution_timeout"
+    DEVICE_LOST = "device_lost"
 
 
 @dataclass(frozen=True, slots=True)

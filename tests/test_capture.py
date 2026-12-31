@@ -8,7 +8,7 @@ from dataclasses import replace
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from threading import Event
-from unittest.mock import DEFAULT, Mock, patch
+from unittest.mock import ANY, DEFAULT, Mock, patch
 from uuid import uuid4
 
 from autopilot_studio.capture import CaptureError, CaptureService
@@ -31,6 +31,7 @@ class CaptureTests(unittest.TestCase):
         self.owner = InstanceId(uuid4())
         self.other = InstanceId(uuid4())
         self.backend = Mock()
+        self.backend.name = "gdi"
         self.backend.desktop.return_value = Rect(-100, 0, 100, 100, SCREEN)
         self.backend.monitors.return_value = (self.backend.desktop.return_value,)
         self.backend.grab.return_value = b"\x00\x40\x80\xff" * 2
@@ -56,7 +57,7 @@ class CaptureTests(unittest.TestCase):
         second = self.capture.pixels(self.owner, ref)
         self.assertEqual(first, self.backend.grab.return_value)
         self.assertIsNot(first, second)
-        self.backend.grab.assert_called_once_with(AREA)
+        self.backend.grab.assert_called_once_with(AREA, check=ANY, deadline=float("inf"))
         self.assert_code(ErrorCode.ACCESS_DENIED, self.capture.pixels, self.other, ref)
 
     def test_pin_reserves_memory_until_operation_finishes(self):
@@ -92,7 +93,7 @@ class CaptureTests(unittest.TestCase):
         self.backend.grab.assert_not_called()
         cancelled.clear()
 
-        def cancel_during_copy(bounds):
+        def cancel_during_copy(bounds, **options):
             cancelled.set()
             return bytes(8)
 
@@ -146,7 +147,7 @@ class CaptureTests(unittest.TestCase):
         entered, finish = Event(), Event()
         stamps = []
 
-        def copy(bounds):
+        def copy(bounds, **options):
             stamps.append(time.monotonic())
             entered.set()
             self.assertTrue(finish.wait(2))
@@ -288,6 +289,7 @@ class WindowsExportTests(unittest.TestCase):
         owner = InstanceId(uuid4())
         bounds = Rect(0, 0, 16, 16, SCREEN)
         backend = Mock()
+        backend.name = "gdi"
         backend.desktop.return_value = bounds
         backend.grab.return_value = b"\x20\x80\xe0\xff" * 256
         token = c.c_size_t()

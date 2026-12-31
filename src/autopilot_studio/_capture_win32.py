@@ -1,6 +1,8 @@
 """Screen-composited GDI capture in physical pixels."""
 
 import ctypes as c
+import math
+from collections.abc import Callable
 from contextlib import ExitStack
 from ctypes import wintypes as w
 
@@ -89,7 +91,7 @@ _bitblt = _api(
 _flush = _api(_gdi, "GdiFlush", w.BOOL)
 
 
-class GDICapture:
+class DesktopGeometry:
     def desktop(self) -> Rect:
         with _physical_pixels():
             left, top, width, height = (_metrics(index) for index in (76, 77, 78, 79))
@@ -138,7 +140,16 @@ class GDICapture:
             ErrorCode.TARGET_UNAVAILABLE, "Window is absent from the desktop z-order"
         )
 
-    def grab(self, bounds: Rect) -> bytes:
+
+class GDICapture(DesktopGeometry):
+    name = "gdi"
+
+    def close(self) -> None:
+        """GDI releases per-frame resources as each call returns."""
+
+    def grab(
+        self, bounds: Rect, *, check: Callable[[], None] | None = None, deadline: float = math.inf
+    ) -> bytes:
         width, height = bounds.width, bounds.height
         stride = width * 4
         header = _BitmapHeader(c.sizeof(_BitmapHeader), width, -height, 1, 32)

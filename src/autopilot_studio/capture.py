@@ -7,6 +7,7 @@ from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from dataclasses import dataclass
 from datetime import datetime, timezone
+from enum import StrEnum
 from pathlib import Path
 from threading import TIMEOUT_MAX, Condition, Event, Lock, Thread
 from time import monotonic
@@ -36,12 +37,20 @@ class CaptureError(WindowError):
     """Capture or frame storage failure with an application error code."""
 
 
+class CaptureMethod(StrEnum):
+    GDI = "gdi"
+    DXGI = "dxgi"
+
+
 class CaptureBackend(Protocol):
+    name: str
+
     def desktop(self) -> Rect: ...
     def monitors(self) -> tuple[Rect, ...]: ...
     def window_bounds(self, handle: int) -> Rect: ...
     def verify_window(self, handle: int, bounds: Rect) -> None: ...
-    def grab(self, bounds: Rect) -> bytes: ...
+    def grab(self, bounds: Rect, *, check: Callable[[], None], deadline: float) -> bytes: ...
+    def close(self) -> None: ...
 
 
 @dataclass(slots=True)
@@ -69,6 +78,7 @@ class CaptureService:
         windows: WindowManager,
         backend: CaptureBackend | None = None,
         *,
+        method: CaptureMethod | None = None,
         total_bytes: int = 256 * _MIB,
         owner_bytes: int = 64 * _MIB,
         ttl: float = 10,
@@ -78,12 +88,21 @@ class CaptureService:
             raise ValueError("Invalid frame memory limits or lifetime")
         if not math.isfinite(max_fps) or max_fps <= 0 or not math.isfinite(1 / max_fps):
             raise ValueError("Expected finite positive FPS")
+        if backend is not None and method is not None:
+            raise ValueError("Specify a capture method or a backend")
         if backend is None:
             if sys.platform != "win32":
-                raise CaptureError(ErrorCode.UNSUPPORTED, "GDI capture requires Windows")
-            from ._capture_win32 import GDICapture
+                raise CaptureError(ErrorCode.UNSUPPORTED, "Desktop capture requires Windows")
+            if method == CaptureMethod.DXGI:
+                from ._dxgi_win32 import DXGICapture
 
-            backend = GDICapture()
+                backend = DXGICapture()
+            elif method in (None, CaptureMethod.GDI):
+                from ._capture_win32 import GDICapture
+
+                backend = GDICapture()
+            else:
+                raise CaptureError(ErrorCode.UNSUPPORTED, "Unknown capture method")
         self._windows = windows
         self._backend = backend
         self._total_limit = total_bytes
@@ -97,6 +116,7 @@ class CaptureService:
         self._reserved = 0
         self._stopped: set[InstanceId] = set()
         self._closed = False
+        self._backend_closed = False
         self._reaper = Thread(target=self._expire, name="frame-expiry", daemon=True)
         self._reaper.start()
 
@@ -162,12 +182,12 @@ class CaptureService:
                 stride = bounds.width * 4
                 size = stride * bounds.height
                 check()
+                if window is not None:
+                    self._backend.verify_window(window.handle, bounds)
                 with self._reservation(owner, size):
-                    if window is not None:
-                        self._backend.verify_window(window.handle, bounds)
                     check()
                     self._next_capture = monotonic() + self._interval
-                    pixels = self._backend.grab(bounds)
+                    pixels = self._backend.grab(bounds, check=check, deadline=deadline)
                     captured_at = datetime.now(timezone.utc)
                     captured = monotonic()
                     check()
@@ -179,12 +199,12 @@ class CaptureService:
                         raise CaptureError(ErrorCode.TARGET_UNAVAILABLE, "Desktop geometry changed")
                     if len(pixels) != size:
                         raise CaptureError(
-                            ErrorCode.TARGET_UNAVAILABLE, "Incomplete GDI pixel buffer"
+                            ErrorCode.TARGET_UNAVAILABLE, "Incomplete capture pixel buffer"
                         )
                     ref = FrameRef(
                         FrameId(uuid4()),
                         captured_at,
-                        target.source,
+                        f"{self._backend.name}:{target.source}",
                         bounds,
                         window.window_id if window is not None else None,
                         details.window.dpi if details is not None else None,
@@ -288,9 +308,11 @@ class CaptureService:
             self._purge()
             self._condition.notify_all()
         self._reaper.join()
-        # A synchronous GDI copy may still be returning after cancellation.
+        # A native copy may still be returning after cancellation.
         with self._capture_lock:
-            pass
+            if not self._backend_closed:
+                self._backend.close()
+                self._backend_closed = True
 
     def _target(
         self, window: Window | None, area: Rect | None, monitor: Rect | None, client_only: bool
@@ -302,15 +324,15 @@ class CaptureService:
             base = self._visible_bounds(window, details, client_only)
             if area is not None:
                 area = self._windows.convert_rect(window, area, _SCREEN)
-            return _Target(_validate_area(base, area), "gdi:window", base, details)
+            return _Target(_validate_area(base, area), "window", base, details)
         if client_only:
             raise CaptureError(ErrorCode.INVALID_REQUEST, "Client geometry requires a window")
         desktop = self._backend.desktop()
         if monitor is not None:
             if monitor not in self.monitors():
                 raise CaptureError(ErrorCode.TARGET_UNAVAILABLE, "Monitor is unavailable")
-            return _Target(_validate_area(monitor, area), "gdi:monitor", desktop)
-        source = "gdi:area" if area is not None else "gdi:desktop"
+            return _Target(_validate_area(monitor, area), "monitor", desktop)
+        source = "area" if area is not None else "desktop"
         return _Target(_validate_area(desktop, area), source, desktop)
 
     def _visible_bounds(self, window: Window, details: WindowDetails, client_only: bool) -> Rect:
