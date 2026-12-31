@@ -80,6 +80,7 @@ def _parser() -> argparse.ArgumentParser:
             command.add_argument("--digits", action="store_true")
             command.add_argument("--locale", choices=("ru-RU", "en-US", "en-GB"))
     commands.add_parser("run", help="manage scripts through the local dispatcher")
+    commands.add_parser("project", help="create and run local Python projects")
     return parser
 
 
@@ -184,6 +185,10 @@ def main(argv: list[str] | None = None) -> int:
     arguments = sys.argv[1:] if argv is None else argv
     if arguments[:1] == ["run"]:
         return runtime_main(arguments[1:])
+    if arguments[:1] == ["project"]:
+        from .project_cli import main as project_main
+
+        return project_main(arguments[1:])
     args = _parser().parse_args(arguments)
     try:
         result = _dispatch(args)

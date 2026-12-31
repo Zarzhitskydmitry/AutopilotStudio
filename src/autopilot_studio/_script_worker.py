@@ -126,10 +126,12 @@ def main() -> int:
     if not isinstance(message, ipc.Request) or message.name != "begin":
         return 2
     name, argv = message.arguments.get("script"), message.arguments.get("args")
+    cwd = message.arguments.get("cwd")
     if (
         not isinstance(name, str)
         or not isinstance(argv, list)
         or not all(isinstance(arg, str) for arg in argv)
+        or (cwd is not None and not isinstance(cwd, str))
     ):
         return 2
     script = Path(name)
@@ -139,7 +141,7 @@ def main() -> int:
         checkpoint()
         # The bootstrap interpreter uses -S so site startup runs only after authorization.
         site.main()
-        os.chdir(script.parent)
+        os.chdir(cwd if cwd is not None else script.parent)
         sys.path.insert(0, str(script.parent))
         sys.argv = [str(script), *(arg for arg in argv if isinstance(arg, str))]
         runpy.run_path(str(script), run_name="__main__")

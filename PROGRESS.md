@@ -1,9 +1,16 @@
 # AutoPilot Studio — прогресс разработки
 
 **Последнее обновление:** 01.01.2027
-**Текущий этап:** выполнена `GUI-01` этапа 0.5, следующая задача по плану — `PROJ-01`. Версия разработки — `0.1.0-dev`.
+**Текущий этап:** выполнена `PROJ-01` этапа 0.5. По плану доступны `PROJ-02` и `GUI-02`. Версия разработки — `0.1.0-dev`.
 **Репозиторий:** https://github.com/Zarzhitskydmitry/AutopilotStudio
-**Текущий статус ветки:** DOC-00 — DONE · 0.0.1. GIT-01, ARCH-01, SEC-00, QA-01, BENCH-00, WIN-01, WIN-02, INPUT-01, INPUT-02, CAP-01–CAP-04, VIS-01–VIS-02, OCR-01–OCR-02, RUN-01–RUN-03, API-01 и GUI-01 — DONE · 0.1.0-dev. Исполняемая версия приложения ещё не выпущена.
+**Текущий статус ветки:** DOC-00 — DONE · 0.0.1. GIT-01, ARCH-01, SEC-00, QA-01, BENCH-00, WIN-01, WIN-02, INPUT-01, INPUT-02, CAP-01–CAP-04, VIS-01–VIS-02, OCR-01–OCR-02, RUN-01–RUN-03, API-01, GUI-01 и PROJ-01 — DONE · 0.1.0-dev. Исполняемая версия приложения ещё не выпущена.
+
+## 01.01.2027 — PROJ-01 / DONE / 0.1.0-dev / proj-01-project-models
+
+- Добавлены версионируемые манифест и lock, шаблоны `python` и `blank`, список файлов, ручное сохранение и отложенные черновики с обнаружением конфликта. Профиль задаёт скрипт, рабочую папку, аргументы, окружение и переменные. Значения секретов берутся из окружения диспетчера. Для профилей с секретами захват вывода отключён. Команды CLI и модель проекта описаны в ARCHITECTURE.md.
+- На Windows 11 x64 (10.0.26300, CPython 3.14.11) проверены два независимых venv и запуск сторонним Python. На локальной wheel-фикстуре проверены отсутствие зависимости, отказ при изменённом wheel, установка по подтверждению, проверка lock и отсутствие пакета в соседнем venv. Проверены пути, Windows junction, черновики, окружение рабочего скрипта и отсутствие значений тестовых секретов в манифесте и журнале.
+- `python -B -W error::ResourceWarning -W error::SyntaxWarning -m coverage run -m unittest discover -s tests -q` при `PYTHONPATH=src`, `RUN01_LIVE=1` и `QT_QPA_PLATFORM=offscreen` дал 215 успешных тестов и 15 ожидаемых пропусков. Покрытие — 98,11%, пройдены все 37 критических порогов. `projects.py` — 99,28%, `_project_files.py` — 98,72%, `_project_environment.py` и `project_cli.py` — 100%. XML сохранён локально в `artifacts/proj-01/coverage.xml`. Прошли Ruff, mypy, actionlint, импорт каркаса и `pip check`. Собран и установлен wheel AutoPilot Studio. Из установленного пакета команды `project new`, `project env` и `project run --trust` прошли проверку с настоящим именованным каналом Windows. Windows 10 и GitHub Actions в этой задаче не запускались.
+- Применены test-driven-development, ponytail и локальный Graphify. После реализации команды `extract ./src --code-only --out artifacts/proj-01 --force` при `GRAPHIFY_BACKEND=none` и `cluster-only artifacts/proj-01 --no-label` обработали 42 файла, 1009 узлов и 3835 связей. Запросами `path` сверены зависимости модели проекта от окружения и `RunSpec`. Артефакты исключены из Git. Ветка продолжает локальный коммит GUI-01 `5169f23`. Публикация ожидает одобрения владельца.
 
 ## 01.01.2027 — GUI-01 / DONE / 0.1.0-dev / gui-01-workspace
 

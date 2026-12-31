@@ -103,6 +103,14 @@ jobs:
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           python -m coverage report --include='*/project.py' --fail-under=95
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          python -m coverage report --include='*/projects.py' --fail-under=95
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          python -m coverage report --include='*/_project_files.py' --fail-under=95
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          python -m coverage report --include='*/_project_environment.py' --fail-under=95
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          python -m coverage report --include='*/project_cli.py' --fail-under=95
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
           python -m coverage report --include='*/api.py' --fail-under=95
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           python -m coverage report --include='*/cli.py' --fail-under=95

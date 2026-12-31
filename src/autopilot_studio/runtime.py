@@ -50,6 +50,9 @@ class RunSpec:
     grants: Grants = ()
     desktop: DesktopGrant = DesktopGrant()
     run_timeout: float | None = None
+    interpreter: Path | None = None
+    working_directory: Path | None = None
+    environment: tuple[tuple[str, str], ...] | None = field(default=None, repr=False)
 
 
 @dataclass(frozen=True, slots=True)
@@ -546,11 +549,15 @@ class RunManager:
                 run.failure = accepted.error
                 self._begin_stop(run, True)
         elif accepted.name == "ready" and run.status.state == InstanceState.STARTING:
+            arguments: ipc.JsonObject = {
+                "script": str(run.spec.script),
+                "args": list(run.spec.args),
+            }
+            if run.spec.working_directory is not None:
+                arguments["cwd"] = str(run.spec.working_directory)
             self._send_command(
                 run,
-                ipc.Request(
-                    uuid4(), "begin", {"script": str(run.spec.script), "args": list(run.spec.args)}
-                ),
+                ipc.Request(uuid4(), "begin", arguments),
             )
             if run.status.state == InstanceState.STARTING:
                 self._state(run, InstanceState.RUNNING)
@@ -641,11 +648,21 @@ class RunManager:
                 if cancelled_at_launch:
                     return
             process = subprocess.Popen(
-                [sys.executable, "-I", "-S", "-B", "-u", "-c", _BOOTSTRAP, _ROOT],
+                [
+                    str(run.spec.interpreter or sys.executable),
+                    "-I",
+                    "-S",
+                    "-B",
+                    "-u",
+                    "-c",
+                    _BOOTSTRAP,
+                    _ROOT,
+                ],
                 stdin=subprocess.PIPE,
                 stdout=subprocess.PIPE,
                 stderr=subprocess.PIPE if run.spec.capture_output else subprocess.DEVNULL,
                 creationflags=subprocess.CREATE_NO_WINDOW,
+                env=dict(run.spec.environment) if run.spec.environment is not None else None,
             )
             job = ProcessJob(process.pid)
             with self._condition:

@@ -27,7 +27,7 @@ if sys.platform == "win32":
 
 _ROOT = str(Path(__file__).resolve().parents[1])
 _BOOTSTRAP = "import sys; sys.path.insert(0,sys.argv.pop(1)); from autopilot_studio.dispatcher import main; sys.exit(main())"
-_LONG = {"start", "pause", "resume", "stop", "restart"}
+_LONG = {"start", "start_project", "pause", "resume", "stop", "restart"}
 _FINISHED = (InstanceState.STOPPED, InstanceState.FAILED)
 
 
@@ -347,6 +347,24 @@ def _is_pending(manager: RunManager, key: OperationId) -> bool:
 def _dispatch(manager: RunManager, request: ipc.Request) -> ipc.Success | ipc.Accepted:
     name, data, request_id = request.name, request.arguments, request.request_id
     match name:
+        case "start_project":
+            from .projects import Project
+
+            _fields(data, {"root", "profile", "trusted"}, {"capture_output"})
+            if not _flag(data["trusted"]):
+                raise RunError(
+                    ErrorCode.ACCESS_DENIED, "Explicit trusted-script authorization is required"
+                )
+            root, profile = Path(_text(data["root"])), _text(data["profile"])
+            capture_output = _flag(data.get("capture_output", False))
+            try:
+                project = Project.open(root)
+                spec = project.run_spec(profile, trusted=True, capture_output=capture_output)
+            except OSError:
+                raise RunError(
+                    ErrorCode.TARGET_UNAVAILABLE, "Project files are unavailable"
+                ) from None
+            return ipc.Accepted(request_id, manager.start(spec))
         case "start":
             _fields(
                 data,
