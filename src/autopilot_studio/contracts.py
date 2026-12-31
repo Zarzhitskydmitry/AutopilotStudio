@@ -163,6 +163,7 @@ class OcrResult:
     engine: str
     spans: tuple[OcrSpan, ...]
     number: Decimal | None = None
+    lines: tuple[OcrSpan, ...] = ()
 
 
 class InputMode(StrEnum):

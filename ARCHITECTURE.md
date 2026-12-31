@@ -493,6 +493,25 @@ change = FrameWatcher(capture_service).wait_for_change(
 capture_service.release(owner_id, change.frame)
 ```
 
+## Локальный OCR в OCR-01
+
+[`OcrService`](src/autopilot_studio/ocr.py) принимает принадлежащую вызывающему `FrameRef`, удерживает кадр на время запроса и передаёт выбранную область адаптеру `OcrAdapter`. Область кодируется в 24-битный BMP в памяти. Локальные процессы получают изображение через stdin, возвращают результат через stdout и завершаются при отмене или истечении общего срока. При отзыве кадра сервис отклоняет выдачу результата.
+
+- По умолчанию работает `TesseractOcr`. Движок берётся по явно заданному пути, из абсолютных каталогов PATH или из обычного каталога установки на Windows. Языки `eng` и `rus` можно запрашивать по отдельности или вместе при наличии соответствующих `.traineddata`. Вариант `LINE` выбирает PSM 7, `BLOCK` — PSM 6. Режим цифр ограничивает алфавит ASCII-цифрами. Для иных символов предусмотрен явный `whitelist`. [Командный интерфейс Tesseract](https://tesseract-ocr.github.io/tessdoc/Command-Line-Usage.html).
+- `WindowsOcr` выбирается явно и использует системную возможность `Windows.Media.Ocr` через Windows PowerShell. Поддерживается один установленный язык запроса — английский или русский. Ограничения на набор символов поддерживает Tesseract. Системный движок определяет границы строк сам. В режиме `LINE` вывод с несколькими строками вызывает ошибку. [Windows.Media.Ocr](https://learn.microsoft.com/en-us/uwp/api/windows.media.ocr.ocrengine).
+- `OcrResult.text` содержит распознанный текст, `spans` — слова, `lines` — строки с объединённой геометрией слов. Координаты привязаны к исходному кадру даже при обрезке. Достоверность слова Tesseract нормируется до 0–1, оценка строки усредняется по словам при наличии всех оценок. Windows OCR возвращает `None` для достоверности. Пустая область, которую движок успешно обработал, даёт пустой текст. Недоступный движок, отсутствующий язык и ошибки распознавания диагностируются отдельно. Числа в OCR-01 выдаются как текст. Структурированный разбор чисел и поддержка правил локали входят в OCR-02.
+- Бинарные файлы Tesseract и модели устанавливаются отдельно. Проект не включает сторонние бинарные файлы и модели. Tesseract и официальный набор `tessdata_fast` распространяются на условиях Apache 2.0. [Tesseract](https://github.com/tesseract-ocr/tesseract/blob/main/LICENSE) · [tessdata_fast](https://github.com/tesseract-ocr/tessdata_fast/blob/main/LICENSE).
+
+```python
+from autopilot_studio.ocr import OcrMode, OcrOptions, OcrService
+
+ocr = OcrService(capture_service)
+text = ocr.recognize(owner_id, frame_ref, OcrOptions(languages=("rus", "eng")))
+digits = ocr.recognize(
+    owner_id, frame_ref, OcrOptions(mode=OcrMode.LINE, area=number_region, digits_only=True)
+)
+```
+
 ## Активный и фоновый ввод в INPUT-01
 
 `InputController.execute(Input(...))` принимает существующие привязки окон. Поддерживаются одиночные нажатия, down/up, удержания, комбинации, последовательности, текст Unicode, клики, перемещение, перетаскивание и прокрутка. Задержки задаются в секундах. Вертикальная и горизонтальная прокрутка принимают знаковую величину Win32, 120 единиц соответствуют одному делению.

@@ -80,6 +80,8 @@ jobs:
           python -m coverage report --include='*/pixels.py' --fail-under=95
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           python -m coverage report --include='*/watch.py' --fail-under=95
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          python -m coverage report --include='*/ocr.py' --fail-under=95
       - name: Build and verify the installed wheel
         run: |
           python -m pip wheel --no-build-isolation --no-deps --wheel-dir dist .
