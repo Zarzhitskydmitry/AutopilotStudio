@@ -265,8 +265,6 @@ class _Duplication:
         self.bounds = bounds
         self._rotation = rotation
         self._device, self._context, self._duplication = _PTR(), _PTR(), _PTR()
-        self._staging = _PTR()
-        self._shape = (0, 0)
         with ExitStack() as owned:
             owned.callback(_release, self._device)
             owned.callback(_release, self._context)
@@ -297,11 +295,11 @@ class _Duplication:
                 )
             finally:
                 _release(output1)
+            self._readback = _Readback(self._device, self._context)
+            owned.callback(self._readback.close)
             self._owned = owned.pop_all()
 
     def close(self) -> None:
-        _release(self._staging)
-        self._staging = _PTR()
         self._owned.close()
 
     def grab(self, bounds: Rect, check: Callable[[], None], deadline: float) -> bytes:
@@ -344,27 +342,32 @@ class _Duplication:
             if (description.width, description.height) != size or description.format != _BGRA8:
                 raise CaptureError(ErrorCode.DEVICE_LOST, "DXGI output geometry or format changed")
             box = _texture_box(self.bounds, bounds, self._rotation)
-            width, height = box.right - box.left, box.bottom - box.top
-            self._prepare_texture(width, height)
-            _method(
-                self._context,
-                46,
-                None,
-                _PTR,
-                _UINT,
-                _UINT,
-                _UINT,
-                _UINT,
-                _PTR,
-                _UINT,
-                c.POINTER(_Box),
-            )(
-                self._context, self._staging, 0, 0, 0, 0, texture, 0, c.byref(box)
-            )  # ID3D11DeviceContext::CopySubresourceRegion
-            _method(self._context, 111, None)(self._context)  # ID3D11DeviceContext::Flush
-            return self._read(width, height, check)
+            return self._readback.copy(texture, box, self._rotation, check)
         finally:
             _release(texture)
+
+
+class _Readback:
+    def __init__(self, device: c.c_void_p, context: c.c_void_p) -> None:
+        self._device, self._context = device, context
+        self._staging = _PTR()
+        self._shape = (0, 0)
+
+    def close(self) -> None:
+        _release(self._staging)
+
+    def copy(
+        self, texture: c.c_void_p, box: _Box, rotation: int, check: Callable[[], None]
+    ) -> bytes:
+        width, height = box.right - box.left, box.bottom - box.top
+        self._prepare_texture(width, height)
+        _method(
+            self._context, 46, None, _PTR, _UINT, _UINT, _UINT, _UINT, _PTR, _UINT, c.POINTER(_Box)
+        )(
+            self._context, self._staging, 0, 0, 0, 0, texture, 0, c.byref(box)
+        )  # ID3D11DeviceContext::CopySubresourceRegion
+        _method(self._context, 111, None)(self._context)  # ID3D11DeviceContext::Flush
+        return self._read(width, height, rotation, check)
 
     def _prepare_texture(self, width: int, height: int) -> None:
         if self._shape == (width, height):
@@ -382,7 +385,7 @@ class _Duplication:
         self._staging = texture
         self._shape = width, height
 
-    def _read(self, width: int, height: int, check: Callable[[], None]) -> bytes:
+    def _read(self, width: int, height: int, rotation: int, check: Callable[[], None]) -> bytes:
         map_texture = _method(
             self._context, 14, _HRESULT, _PTR, _UINT, _UINT, _UINT, c.POINTER(_Mapped)
         )
@@ -398,7 +401,7 @@ class _Duplication:
         try:
             if not mapped.data or mapped.row_pitch < width * 4:
                 raise CaptureError(ErrorCode.TARGET_UNAVAILABLE, "Invalid DXGI mapped pixels")
-            return _read_pixels(mapped.data, mapped.row_pitch, width, height, self._rotation, check)
+            return _read_pixels(mapped.data, mapped.row_pitch, width, height, rotation, check)
         finally:
             _method(self._context, 15, None, _PTR, _UINT)(self._context, self._staging, 0)
 

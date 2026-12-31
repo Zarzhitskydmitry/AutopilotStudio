@@ -12,7 +12,7 @@ from pathlib import Path
 from threading import TIMEOUT_MAX, Condition, Event, Lock, Thread
 from time import monotonic
 from types import TracebackType
-from typing import Protocol, Self
+from typing import Protocol, Self, runtime_checkable
 from uuid import uuid4
 
 from .contracts import (
@@ -40,6 +40,7 @@ class CaptureError(WindowError):
 class CaptureMethod(StrEnum):
     GDI = "gdi"
     DXGI = "dxgi"
+    WGC = "wgc"
 
 
 class CaptureBackend(Protocol):
@@ -51,6 +52,13 @@ class CaptureBackend(Protocol):
     def verify_window(self, handle: int, bounds: Rect) -> None: ...
     def grab(self, bounds: Rect, *, check: Callable[[], None], deadline: float) -> bytes: ...
     def close(self) -> None: ...
+
+
+@runtime_checkable
+class _WindowCaptureBackend(Protocol):
+    def grab_window(
+        self, handle: int, bounds: Rect, *, check: Callable[[], None], deadline: float
+    ) -> bytes: ...
 
 
 @dataclass(slots=True)
@@ -97,6 +105,10 @@ class CaptureService:
                 from ._dxgi_win32 import DXGICapture
 
                 backend = DXGICapture()
+            elif method == CaptureMethod.WGC:
+                from ._wgc_win32 import WindowsGraphicsCapture
+
+                backend = WindowsGraphicsCapture()
             elif method in (None, CaptureMethod.GDI):
                 from ._capture_win32 import GDICapture
 
@@ -187,7 +199,12 @@ class CaptureService:
                 with self._reservation(owner, size):
                     check()
                     self._next_capture = monotonic() + self._interval
-                    pixels = self._backend.grab(bounds, check=check, deadline=deadline)
+                    if window is not None and isinstance(self._backend, _WindowCaptureBackend):
+                        pixels = self._backend.grab_window(
+                            window.handle, bounds, check=check, deadline=deadline
+                        )
+                    else:
+                        pixels = self._backend.grab(bounds, check=check, deadline=deadline)
                     captured_at = datetime.now(timezone.utc)
                     captured = monotonic()
                     check()
