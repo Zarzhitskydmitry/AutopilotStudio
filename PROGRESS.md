@@ -1,9 +1,18 @@
 # AutoPilot Studio — прогресс разработки
 
 **Последнее обновление:** 31.12.2026
-**Текущий этап:** выполнена `RUN-02` этапа 0.4, следующая задача по плану — `API-01`. Версия разработки — `0.1.0-dev`.
+**Текущий этап:** выполнена `API-01` этапа 0.4, следующая задача по плану — `RUN-03`. Версия разработки — `0.1.0-dev`.
 **Репозиторий:** https://github.com/Zarzhitskydmitry/AutopilotStudio
-**Текущий статус ветки:** DOC-00 — DONE · 0.0.1. GIT-01, ARCH-01, SEC-00, QA-01, WIN-01, WIN-02, INPUT-01, INPUT-02, CAP-01–CAP-04, VIS-01–VIS-02, OCR-01–OCR-02 и RUN-01–RUN-02 — DONE · 0.1.0-dev. Исполняемая версия приложения ещё не выпущена.
+**Текущий статус ветки:** DOC-00 — DONE · 0.0.1. GIT-01, ARCH-01, SEC-00, QA-01, WIN-01, WIN-02, INPUT-01, INPUT-02, CAP-01–CAP-04, VIS-01–VIS-02, OCR-01–OCR-02, RUN-01–RUN-02 и API-01 — DONE · 0.1.0-dev. Исполняемая версия приложения ещё не выпущена.
+
+## 31.12.2026 — API-01 / DONE / 0.1.0-dev / api-01-public-api
+
+- Добавлены `autopilot_studio.api` с версией контракта `0.1.0`, сессия `Studio` и CLI `autopilot` / `python -m autopilot_studio`. API объединяет окна, ввод, захват, шаблоны, операции с пикселями, ожидания, OCR и управление запусками. Каталог работает офлайн и выдаёт сигнатуры, типы, значения по умолчанию, ограничения, ошибки и примеры. В wheel включена метка `py.typed`. Обновлены команды в QA.md и справка в ARCHITECTURE.md. Ввод из управляемых скриптов возвращает `UNSUPPORTED` до отправки событий, общий брокер относится к RUN-03.
+- На Windows 11 x64 (10.0.26300, CPython 3.14.11) проверено временное окно Tk. Публичный Python API доставил Unicode в его поле, CLI доставил F6. Вторая очередь ввода получила отказ. Исправлен BUG-004, проверка цели из очереди теперь обходится без синхронного запроса заголовка окна. Проверены WGC, экспорт PNG, поиск красного участка и распознавание числа 4257 локальным Tesseract. Проверены примеры с окном и обычным Python, а также запуск доверенного скрипта через `python -m autopilot_studio run` и реальные именованные каналы.
+- `python -B -W error::ResourceWarning -W error::SyntaxWarning -m coverage run -m unittest discover -s tests -q` при `PYTHONPATH=src`, `RUN01_LIVE=1`, `RUN02_LOOPBACK=1`, `API01_LIVE=1` и локальных путях `OCR01_TESSERACT` и `OCR01_TESSDATA` дал 186 успешных тестов и 10 пропусков ранее введённых интерактивных проверок INPUT, CAP, VIS и OCR. Все проверки API-01 выполнены. `coverage report --fail-under=90` дал 98,63%, все 29 критических порогов 95% пройдены. `api.py` — 98,90%, `cli.py` — 99,32%, `catalog.py` — 100%. XML сохранён локально в `artifacts/api-01/python-coverage.xml`. Windows 10 и GitHub Actions в этой задаче не запускались.
+- Прошли `ruff format --check src tests`, `ruff check src tests`, `mypy`, импорт каркаса, `actionlint` и `cargo test --offline --locked --manifest-path rust/Cargo.toml` на Windows GNU. Собран и установлен wheel. Проверены `autopilot --version`, поиск справки, пример `basics` и наличие `py.typed` в установленном пакете.
+- Применены test-driven-development, ponytail, Graphify 0.9.138 и Computer Use. До реализации сверены связи `OcrService` и `FrameWatcher` с `CaptureService`, а также `InputController` с `WindowManager`. После реализации локальные `extract ./src --code-only --out artifacts/api-01 --force` при `GRAPHIFY_BACKEND=none` и `cluster-only artifacts/api-01 --no-label` обработали 33 файла, 808 узлов и 2976 связей. Проверены связи `Studio` с `CaptureService`, `InputQueue`, `OcrService` и `FrameWatcher`. Граф исключён из Git. Computer Use использован для поиска тестового окна при диагностике фокуса. Финальный прогон получил фокус через штатные средства теста.
+- Локальная ветка создана от `e969d39`. При сверке только на чтение удалённая `main` была на `4200bf9`. Отдельное изменение ссылок в INFO.md оставлено в рабочей копии. Публикация ожидает одобрения владельца. Следующая задача по плану — `RUN-03`.
 
 ## 31.12.2026 — RUN-02 / DONE / 0.1.0-dev / run-02-project-coordination
 

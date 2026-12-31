@@ -65,7 +65,7 @@ class _WindowBackend(Protocol):
     def list_processes(self) -> tuple[ProcessInfo, ...]: ...
     def process(self, pid: int) -> ProcessInfo | None: ...
     def window_handles(self) -> tuple[int, ...]: ...
-    def candidate(self, handle: int) -> WindowCandidate | None: ...
+    def candidate(self, handle: int, *, include_title: bool = True) -> WindowCandidate | None: ...
     def cursor_window(self) -> int | None: ...
     def bind(self, handle: int, marker: UUID) -> None: ...
     def has_marker(self, handle: int, marker: UUID) -> bool: ...
@@ -165,9 +165,12 @@ class WindowManager:
             raise _lost_window()
         return self.select(candidate)
 
-    def inspect(self, window: Window) -> WindowDetails:
+    def inspect(self, window: Window, *, refresh_title: bool = True) -> WindowDetails:
+        """Check live geometry and identity. Optionally reuse the title from selection."""
         with self._lock:
-            return self._inspect(window.window_id, self._binding_for(window))
+            return self._inspect(
+                window.window_id, self._binding_for(window), refresh_title=refresh_title
+            )
 
     def convert_point(self, window: Window, point: Point, target: CoordinateSpace) -> Point:
         """Translate a point through the current window geometry in physical pixels."""
@@ -235,7 +238,7 @@ class WindowManager:
                 raise WindowError(
                     ErrorCode.INVALID_REQUEST, "Expected screen or coordinates of this window"
                 )
-        details = self.inspect(window)
+        details = self.inspect(window, refresh_title=False)
         if details.state is WindowState.MINIMIZED:
             raise WindowError(ErrorCode.TARGET_UNAVAILABLE, "Window is minimized")
         client = details.client_screen_bounds
@@ -249,14 +252,16 @@ class WindowManager:
         target_x, target_y = origins[target.origin]
         return source_x - target_x, source_y - target_y
 
-    def _inspect(self, window_id: UUID, candidate: WindowCandidate) -> WindowDetails:
+    def _inspect(
+        self, window_id: UUID, candidate: WindowCandidate, *, refresh_title: bool = True
+    ) -> WindowDetails:
         self._check_binding(window_id, candidate)
         try:
             bounds, client, dpi, state = self._backend.geometry(candidate.handle)
         except WindowError:
             self._check_binding(window_id, candidate)
             raise
-        latest = self._check_binding(window_id, candidate)
+        latest = self._check_binding(window_id, candidate, refresh_title=refresh_title)
         created_at = latest.process.created_at
         assert created_at is not None  # The binding check requires a verified creation time.
         client_bounds = Rect(*client, _SCREEN)
@@ -274,10 +279,13 @@ class WindowManager:
             ),
             dpi,
         )
-        return WindowDetails(window, latest.title, Rect(*bounds, _SCREEN), state, client_bounds)
+        title = latest.title if refresh_title else candidate.title
+        return WindowDetails(window, title, Rect(*bounds, _SCREEN), state, client_bounds)
 
-    def _check_binding(self, window_id: UUID, candidate: WindowCandidate) -> WindowCandidate:
-        current = self._backend.candidate(candidate.handle)
+    def _check_binding(
+        self, window_id: UUID, candidate: WindowCandidate, *, refresh_title: bool = False
+    ) -> WindowCandidate:
+        current = self._backend.candidate(candidate.handle, include_title=refresh_title)
         if (
             current is None
             or not candidate.same_owner(current)

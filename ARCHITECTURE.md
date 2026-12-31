@@ -616,6 +616,36 @@ if event is not None and isinstance(event.value, str):
         print(entry.value)
 ```
 
+## Публичный Python API и CLI в API-01
+
+Точка импорта — [`autopilot_studio.api`](src/autopilot_studio/api.py). `API_VERSION = "0.1.0"` версионирует Python-контракт отдельно от пакета, IPC и будущего SDK плагинов. Wheel включает `py.typed`. [Офлайн-каталог](src/autopilot_studio/catalog.py) `operations(query)` выдаёт сигнатуры, параметры, типы, значения по умолчанию, ограничения, ошибки и примеры. Поиск работает без создания Windows-сессии.
+
+`Studio` связывает один менеджер окон, кеш кадров, поиск шаблонов, операции с пикселями, ожидания и OCR. `Studio.owner` принадлежит только этой сессии, его нужно передать методам `frames`, `vision`, `pixels`, `watch` и `ocr`. При выходе из контекста очередь ввода закрывается перед кешем и привязками окон. Кадр доступен как `FrameRef`, чтение пикселей и экспорт запрашиваются отдельно. Поиск и распознавание сохраняют различие между `NoMatch`, `LowConfidence` и исключением.
+
+```python
+from autopilot_studio.api import OcrOptions, Studio
+
+with Studio() as studio:
+    window = studio.select_window("Тестовое окно")
+    frame = studio.capture(window=window, client_only=True)
+    print(studio.ocr.recognize(studio.owner, frame, OcrOptions(languages=("eng",))).text)
+```
+
+`Studio.send_input` требует `confirm=True` и проверяет активную цель. Для отдельной сессии ввод выполняется через локальную очередь с эксклюзивным каналом на сеанс входа Windows. Управляемый процесс получает `UNSUPPORTED` до отправки событий. Общая очередь управляемых процессов, ввод по ссылкам кадров и аварийная очистка входят в RUN-03. Управление скриптами доступно через `RuntimeClient` и `RunManager`. Общие данные и таймеры доступны через `ProjectChannel`, `checkpoint`, `sleep` и `sleep_async`.
+
+| Команда | Пример |
+|---|---|
+| Версия и офлайн-справка | `autopilot --version`, `autopilot help ocr` |
+| Окна | `autopilot windows --title "Тестовое окно"` |
+| Ввод | `autopilot input --title "Тестовое окно" --key F6 --confirm-input` |
+| Захват | `autopilot capture --title "Тестовое окно" --client-only --output ./frame.png` |
+| Поиск | `autopilot vision --title "Тестовое окно" --template ./sample.bmp` |
+| OCR | `autopilot ocr --title "Тестовое окно" --language rus --locale ru-RU` |
+| Runtime | `autopilot run start ./script.py --project <UUID> --trust` |
+| Примеры | `autopilot example basics`, `autopilot example window --title "Тестовое окно"` |
+
+Эквивалент установленной команды — `python -m autopilot_studio`. Основные команды выводят JSON. Для завершённого поиска без совпадения или с низкой достоверностью выводится поле `status`, а ошибка возвращает ненулевой код и диагностическое сообщение в stderr. `run` использует существующие команды диспетчера. [Исходники примеров](src/autopilot_studio/examples.py) показывают обычный Python с ООП и математикой и захват собственного окна.
+
 ## Жизненный цикл экземпляра
 
 ```mermaid

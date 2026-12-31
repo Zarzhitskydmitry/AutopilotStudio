@@ -45,7 +45,7 @@ class FakeWindows:
     def window_handles(self):
         return tuple(self.windows) + (999,)
 
-    def candidate(self, handle):
+    def candidate(self, handle, *, include_title=True):
         return self.windows.get(handle)
 
     def cursor_window(self):

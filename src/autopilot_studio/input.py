@@ -113,7 +113,7 @@ class InputController:
     def execute(self, command: Input) -> None:
         if command.mode is InputMode.BACKGROUND:
             self._check_frame(command)
-            self._windows.inspect(command.window)
+            self._windows.inspect(command.window, refresh_title=False)
             if self._background is None or not self._background.supports(command):
                 raise WindowError(ErrorCode.UNSUPPORTED, "Background input unsupported for target")
             self._background.execute(command)
@@ -155,10 +155,10 @@ class InputController:
         if command.mode is not InputMode.ACTIVE:
             raise _invalid("Unknown input mode")
         window = command.window
-        baseline = self._windows.inspect(window)
+        baseline = self._windows.inspect(window, refresh_title=False)
 
         def verify(point: Point | None) -> None:
-            details = self._windows.inspect(window)
+            details = self._windows.inspect(window, refresh_title=False)
             if (
                 details.state in (WindowState.HIDDEN, WindowState.MINIMIZED)
                 or self._active.foreground() != window.handle

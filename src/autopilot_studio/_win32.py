@@ -158,7 +158,7 @@ class Win32Backend:
             raise _failure("Enumerating windows")
         return tuple(handles)
 
-    def candidate(self, handle: int) -> WindowCandidate | None:
+    def candidate(self, handle: int, *, include_title: bool = True) -> WindowCandidate | None:
         if _ancestor(handle, _GA_ROOT) != handle:
             return None
         pid = w.DWORD()
@@ -168,12 +168,15 @@ class Win32Backend:
         process = self.process(pid.value)
         if process is None:
             return None
-        title = c.create_unicode_buffer(max(1, _title_size(handle) + 1))
-        _title(handle, title, len(title))
+        title = ""
+        if include_title:
+            buffer = c.create_unicode_buffer(max(1, _title_size(handle) + 1))
+            _title(handle, buffer, len(buffer))
+            title = buffer.value
         latest_pid = w.DWORD()
         if _owner(handle, c.byref(latest_pid)) != thread or latest_pid.value != process.pid:
             return None
-        return WindowCandidate(handle, int(thread), process, title.value)
+        return WindowCandidate(handle, int(thread), process, title)
 
     def cursor_window(self) -> int | None:
         point = w.POINT()

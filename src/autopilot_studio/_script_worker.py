@@ -25,6 +25,10 @@ class _StopScript(SystemExit):
     pass
 
 
+def is_managed() -> bool:
+    return _writer is not None
+
+
 def _send(message: ipc.Message) -> None:
     assert _writer is not None
     with _send_lock:
