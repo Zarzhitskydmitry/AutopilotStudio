@@ -1,4 +1,5 @@
 import io
+import os
 import unittest
 from datetime import datetime, timezone
 from pathlib import Path
@@ -39,6 +40,93 @@ class Wire:
 
 
 class DispatcherContractTests(unittest.TestCase):
+    def test_priority_channel_accepts_only_emergency_stop(self):
+        forbidden = ipc.Request(uuid4(), "snapshot", {})
+        stop = ipc.Request(uuid4(), "emergency-stop", {})
+        self.manager.emergency_stop.return_value = self.operation
+        link = Wire(ipc.Hello(ipc.VERSION), forbidden, stop)
+        dispatcher._session(self.manager, link, emergency_only=True)
+        hello, denied, confirmed = link.replies()
+        self.assertEqual(hello, ipc.HelloResult(ipc.VERSION))
+        self.assertEqual(denied.error.code, ErrorCode.INVALID_REQUEST)
+        self.assertEqual(confirmed, ipc.Accepted(stop.request_id, self.operation))
+        self.manager.snapshot.assert_not_called()
+
+    def test_cli_builds_desktop_grant_watchdog_and_emergency_requests(self):
+        client = Mock()
+        client.__enter__ = Mock(return_value=client)
+        client.__exit__ = Mock(return_value=False)
+        client.call.return_value = self.operation
+        with (
+            patch.object(dispatcher, "RuntimeClient", return_value=client) as factory,
+            patch("builtins.print"),
+        ):
+            self.assertEqual(
+                dispatcher.main(
+                    [
+                        "start",
+                        "fixture.py",
+                        "--project",
+                        str(self.status.project_id),
+                        "--trust",
+                        "--allow-window",
+                        "fixture",
+                        "--allow-input",
+                        "--allow-capture",
+                        "--run-timeout",
+                        "6",
+                    ]
+                ),
+                0,
+            )
+            method, data = client.call.call_args.args
+            self.assertEqual(method, "start")
+            self.assertEqual(
+                data["desktop"], {"titles": ["fixture"], "input": True, "capture": True}
+            )
+            self.assertEqual(data["run_timeout"], 6)
+            dispatcher._dispatch(self.manager, ipc.Request(uuid4(), method, data))
+            parsed = self.manager.start.call_args.args[0]
+            self.assertEqual(parsed.desktop.titles, ("fixture",))
+            self.assertEqual(parsed.run_timeout, 6)
+            for bad in ({"desktop": 5}, {"desktop": {"titles": 5}}, {"run_timeout": True}):
+                with self.assertRaises(ValueError):
+                    dispatcher._dispatch(
+                        self.manager, ipc.Request(uuid4(), method, {**data, **bad})
+                    )
+            self.assertEqual(dispatcher.main(["emergency-stop"]), 0)
+            factory.assert_called_with(namespace="runtime", emergency=True)
+            self.assertEqual(dispatcher.main(["allow-launch", "--confirm"]), 0)
+            client.call.assert_called_with("allow-launch", {"confirm": True})
+        with self.assertRaises(RunError):
+            dispatcher._dispatch(
+                self.manager, ipc.Request(uuid4(), "allow-launch", {"confirm": False})
+            )
+
+    @unittest.skipUnless(dispatcher.sys.platform == "win32", "requires Windows adapter wiring")
+    def test_independent_watchdog_and_hotkey_configuration(self):
+        signal = self.manager.emergency_stop
+        with patch.object(dispatcher, "EmergencyHotkey") as hotkey:
+            self.assertIsNone(dispatcher._hotkey("OFF", self.manager))
+            with self.assertRaises(ValueError):
+                dispatcher._hotkey("ctrl+ctrl+f10", self.manager)
+            self.assertIs(dispatcher._hotkey("ctrl+alt+pause", self.manager), hotkey.return_value)
+            self.assertEqual(hotkey.call_args.args[2], 0x13)
+            self.assertIs(hotkey.call_args.kwargs["on_stop"], signal)
+        with (
+            patch.dict(os.environ, {"AUTOPILOT_STUDIO_STATE_DIR": str(Path.cwd())}),
+            patch.object(dispatcher._run_pipe, "Listener") as listener,
+            patch.object(dispatcher, "DesktopWatchdog") as watchdog,
+            patch.object(dispatcher, "_hotkey") as configured,
+            patch.object(dispatcher, "_serve_connections") as connections,
+        ):
+            dispatcher.serve("runtime", independent=True)
+            self.assertEqual(listener.call_count, 2)
+            self.assertTrue(str(watchdog.call_args.args[0]).endswith(".runtime.state"))
+            self.assertIs(connections.call_args.args[5], watchdog.return_value)
+            watchdog.return_value.close.assert_called_once_with(clean=True)
+            configured.return_value.close.assert_called_once()
+
     def setUp(self):
         self.manager = Mock()
         self.instance = InstanceId(uuid4())
@@ -170,7 +258,7 @@ class DispatcherContractTests(unittest.TestCase):
         self.assertTrue(client.call.call_args_list[1].args[1]["force"])
         with patch.object(dispatcher, "serve") as serve:
             self.assertEqual(dispatcher.main(["_serve", "--idle", "1"]), 0)
-            serve.assert_called_once_with("runtime", idle=1)
+            serve.assert_called_once_with("runtime", idle=1, independent=True)
         with patch.object(dispatcher, "RuntimeClient") as unused, patch("builtins.print"):
             self.assertEqual(dispatcher.main([*commands[0], "--grant", "shared=write"]), 1)
             unused.assert_not_called()

@@ -17,6 +17,7 @@ from typing import Self
 from uuid import UUID, uuid4
 
 from . import ipc
+from ._desktop_broker import DesktopBroker, DesktopGrant, DesktopOwner
 from ._project_state import Grants, ProjectState
 from .contracts import (
     ErrorCode,
@@ -29,6 +30,9 @@ from .contracts import (
     ProjectId,
 )
 from .contracts import RunError as RunError
+from .input import ActiveInputAdapter
+from .input_queue import InputTicket
+from .windows import WindowError
 
 _TERMINAL = (InstanceState.STOPPED, InstanceState.FAILED)
 _ROOT = str(Path(__file__).resolve().parents[1])
@@ -44,6 +48,8 @@ class RunSpec:
     trusted: bool = False
     capture_output: bool = False
     grants: Grants = ()
+    desktop: DesktopGrant = DesktopGrant()
+    run_timeout: float | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -91,6 +97,9 @@ class _Run:
     exit_code: int | None = None
     forced: bool = False
     cleanup: bool = False
+    desktop: DesktopOwner | None = None
+    desktop_request: UUID | None = None
+    emergency: bool = False
 
 
 def checkpoint() -> None:
@@ -109,6 +118,8 @@ class RunManager:
         stop_grace: float = 2,
         cleanup_timeout: float = 5,
         max_active: int = 32,
+        desktop_adapter: ActiveInputAdapter | None = None,
+        safety_path: Path | None = None,
     ) -> None:
         if sys.platform != "win32":
             raise RunError(ErrorCode.UNSUPPORTED, "Managed script processes require Windows")
@@ -131,6 +142,31 @@ class RunManager:
         self._project_state = ProjectState()
         self._sequence = 0
         self._closed = False
+        self._desktop_adapter = desktop_adapter
+        self._broker: DesktopBroker | None = None
+        self._safety_path = safety_path
+        self._blocked, self._blocked_confirmed = self._load_safety()
+        self._emergency: OperationId | None = None
+        self._emergency_input: InputTicket | None = None
+        self._cleanup_failed = False
+
+    def _load_safety(self) -> tuple[bool, bool]:
+        if self._safety_path is None:
+            return False, False
+        try:
+            with self._safety_path.open("rb") as state:
+                marker = state.read(64)
+        except FileNotFoundError:
+            return False, False
+        except OSError:
+            return True, False
+        return marker != b"allowed\n", marker == b"blocked\n"
+
+    def _persist_safety(self, state: bytes) -> None:
+        if self._safety_path is not None:
+            from ._safety_state import write_state
+
+            write_state(self._safety_path, state)
 
     def __enter__(self) -> Self:
         return self
@@ -154,6 +190,8 @@ class RunManager:
             or sum(len(value) for value in spec.args) > 1024
         ):
             raise RunError(ErrorCode.INVALID_REQUEST, "Invalid script arguments")
+        if spec.run_timeout is not None:
+            _timeout(spec.run_timeout)
         try:
             path = spec.script.resolve(strict=True)
             if not path.is_file() or path.suffix.lower() != ".py" or len(str(path)) > 1024:
@@ -161,6 +199,8 @@ class RunManager:
         except (OSError, ValueError) as error:
             raise RunError(ErrorCode.TARGET_UNAVAILABLE, "Script path is unavailable") from error
         with self._condition:
+            if self._blocked:
+                raise RunError(ErrorCode.ACCESS_DENIED, "Emergency stop blocks new launches")
             if self._closed:
                 raise RunError(ErrorCode.CANCELLED, "Dispatcher is closing")
             if self._active() >= self._max_active:
@@ -168,6 +208,89 @@ class RunManager:
             operation = self._accept(InstanceId(uuid4()))
             self._spawn(replace(spec, script=path), operation)
             return operation
+
+    def emergency_stop(self) -> OperationId:
+        with self._condition:
+            if self._emergency is not None:
+                return self._emergency
+            operation = OperationId(uuid4())
+            self._emergency = operation
+            self._operations[operation] = OperationStatus(operation, InstanceId(self.dispatcher_id))
+            blocked_before = self._blocked and not self._blocked_confirmed
+            self._blocked = True
+            self._blocked_confirmed = False
+            if self._broker is not None:
+                self._emergency_input = self._broker.emergency_stop()
+            try:
+                self._persist_safety(b"pending\n")
+            except OSError:
+                self._cleanup_failed = True
+            self._cleanup_failed |= blocked_before
+            for run in self._runs.values():
+                if run.status.state in _TERMINAL:
+                    continue
+                run.emergency = True
+                if run.replacement is not None:
+                    self._finish(run.replacement, _CANCELLED)
+                    run.replacement = None
+                self._begin_stop(run, True)
+            if self._emergency_input is not None:
+                Thread(
+                    target=self._wait_emergency_input,
+                    args=(self._emergency_input,),
+                    name="emergency-input-cleanup",
+                    daemon=True,
+                ).start()
+            self._complete_emergency()
+            return operation
+
+    def _wait_emergency_input(self, ticket: InputTicket) -> None:
+        try:
+            ticket.result(timeout=self._cleanup_timeout)
+        except WindowError, OSError, TimeoutError:
+            with self._condition:
+                self._cleanup_failed = True
+        with self._condition:
+            self._emergency_input = None
+            self._complete_emergency()
+
+    def _complete_emergency(self) -> None:
+        operation = self._operations.get(self._emergency) if self._emergency is not None else None
+        if (
+            operation is None
+            or operation.done
+            or self._active()
+            or self._emergency_input is not None
+        ):
+            return
+        error = None
+        if not self._cleanup_failed:
+            try:
+                self._persist_safety(b"blocked\n")
+                self._blocked_confirmed = True
+            except OSError:
+                self._cleanup_failed = True
+        if self._cleanup_failed:
+            error = OperationError(
+                ErrorCode.TARGET_UNAVAILABLE, "Emergency cleanup was not confirmed"
+            )
+        self._finish(operation.operation_id, error)
+
+    def allow_launch(self) -> None:
+        with self._condition:
+            if not self._blocked or not self._blocked_confirmed:
+                raise RunError(ErrorCode.ACCESS_DENIED, "Emergency cleanup has not been confirmed")
+            try:
+                if self._broker is not None:
+                    self._broker.allow_launch()
+                self._persist_safety(b"allowed\n")
+            except (OSError, WindowError) as error:
+                raise RunError(
+                    ErrorCode.TARGET_UNAVAILABLE, "Cannot persist launch permission"
+                ) from error
+            self._blocked = False
+            self._blocked_confirmed = False
+            self._emergency = None
 
     def pause(self, instance: InstanceId) -> OperationId:
         with self._condition:
@@ -206,6 +329,8 @@ class RunManager:
 
     def restart(self, instance: InstanceId) -> OperationId:
         with self._condition:
+            if self._blocked:
+                raise RunError(ErrorCode.ACCESS_DENIED, "Emergency stop blocks new launches")
             run = self._lookup(instance)
             if (
                 self._closed
@@ -305,6 +430,8 @@ class RunManager:
             raise RunError(
                 ErrorCode.EXECUTION_TIMEOUT, "Dispatcher shutdown could not confirm worker cleanup"
             )
+        if self._broker is not None:
+            self._broker.close()
 
     def _active(self) -> int:
         return sum(run.status.state not in _TERMINAL for run in self._runs.values())
@@ -361,6 +488,8 @@ class RunManager:
             operation,
             monotonic() + self._start_timeout,
         )
+        if spec.desktop.titles:
+            run.desktop = DesktopOwner(spec.desktop)
         self._runs[instance] = run
         self._state(run, InstanceState.STARTING)
         thread = Thread(
@@ -388,6 +517,8 @@ class RunManager:
         if run.status.state != InstanceState.STOPPING:
             starting = run.status.state == InstanceState.STARTING
             self._state(run, InstanceState.STOPPING)
+            if self._broker is not None and run.desktop is not None:
+                self._broker.revoke(run.status.instance_id, run.desktop)
             run.deadline = monotonic() + self._stop_grace
             if run.control is not None:
                 self._finish(run.control[1], _CANCELLED)
@@ -441,6 +572,26 @@ class RunManager:
                     request_id, OperationError(ErrorCode.INVALID_REQUEST, "Invalid project request")
                 )
             self._send_command(run, reply)
+        elif accepted.name.startswith("desktop.") and run.status.state != InstanceState.STOPPING:
+            try:
+                if run.desktop is None:
+                    raise RunError(ErrorCode.ACCESS_DENIED, "No desktop permissions for this run")
+                if run.status.state != InstanceState.RUNNING:
+                    raise RunError(ErrorCode.CANCELLED, "Run is not accepting desktop operations")
+                if run.desktop_request is not None:
+                    raise RunError(
+                        ErrorCode.QUEUE_FULL, "One desktop request per script is allowed"
+                    )
+                if self._broker is None:
+                    self._broker = DesktopBroker(self._desktop_adapter)
+                self._broker.submit(
+                    run.status.instance_id, run.desktop, accepted.name[8:], accepted.arguments
+                )
+                run.desktop_request = accepted.request_id
+            except (RunError, WindowError) as denied:
+                self._send_command(
+                    run, ipc.Failure(accepted.request_id, OperationError(denied.code, str(denied)))
+                )
         elif accepted.name == "finished":
             error = accepted.arguments.get("exception")
             if not isinstance(error, str):
@@ -453,6 +604,27 @@ class RunManager:
             self._begin_stop(run, False, notify=False)
         elif run.status.state != InstanceState.STOPPING:
             raise ipc.ProtocolError("Unexpected worker command")
+
+    def _desktop_reply(self, run: _Run) -> None:
+        if (
+            run.desktop is None
+            or run.desktop_request is None
+            or run.status.state == InstanceState.STOPPING
+        ):
+            return
+        pending = run.desktop.pending
+        if pending is None or not pending.done():
+            return
+        request_id, run.desktop_request = run.desktop_request, None
+        try:
+            reply: ipc.Message = ipc.Success(request_id, pending.result())
+        except (RunError, WindowError) as error:
+            reply = ipc.Failure(request_id, OperationError(error.code, str(error)))
+        except ValueError, KeyError, OSError:
+            reply = ipc.Failure(
+                request_id, OperationError(ErrorCode.INVALID_REQUEST, "Invalid desktop request")
+            )
+        self._send_command(run, reply)
 
     def _supervise(self, run: _Run) -> None:
         from ._run_job import ProcessJob
@@ -509,6 +681,16 @@ class RunManager:
                         raise message
                     if message is not None:
                         self._receive(run, session, message)
+                    self._desktop_reply(run)
+                    if (
+                        run.spec.run_timeout is not None
+                        and run.status.state not in (InstanceState.STARTING, InstanceState.STOPPING)
+                        and now - run.started >= run.spec.run_timeout
+                    ):
+                        run.failure = OperationError(
+                            ErrorCode.EXECUTION_TIMEOUT, "Script watchdog deadline expired"
+                        )
+                        self._begin_stop(run, True)
                     if run.control is not None and now >= run.control[2]:
                         self._finish(
                             run.control[1],
@@ -556,6 +738,11 @@ class RunManager:
                     self._reap(process, readers)
                 except OSError, TimeoutError, subprocess.TimeoutExpired:
                     confirmed = False
+            if self._broker is not None and run.desktop is not None:
+                try:
+                    self._broker.finish(run.status.instance_id, run.desktop, self._cleanup_timeout)
+                except OSError, WindowError, RunError, TimeoutError:
+                    confirmed = False
             self._terminated(run, process, confirmed)
 
     def _reap(self, process: subprocess.Popen[bytes], readers: list[Thread]) -> None:
@@ -580,6 +767,7 @@ class RunManager:
             run.finished = monotonic()
             run.exit_code = process.poll() if process is not None else None
             if not confirmed:
+                self._cleanup_failed = True
                 run.failure = OperationError(
                     ErrorCode.EXECUTION_TIMEOUT, "Worker cleanup was not confirmed"
                 )
@@ -591,6 +779,7 @@ class RunManager:
                 and run.exit_code not in (None, 0)
                 and run.stop is None
                 and run.replacement is None
+                and not run.emergency
             ):
                 run.failure = OperationError(
                     ErrorCode.TARGET_UNAVAILABLE, "Script exited unsuccessfully"
@@ -603,13 +792,14 @@ class RunManager:
             if run.stop is not None:
                 self._finish(run.stop, run.failure)
             if run.replacement is not None:
-                if confirmed and not self._closed:
+                if confirmed and not self._closed and not self._blocked:
                     self._spawn(run.spec, run.replacement)
                 else:
                     self._finish(run.replacement, run.failure or _CANCELLED)
             self._history.append(run.status.instance_id)
             if len(self._history) > 128:
                 self._runs.pop(self._history.popleft(), None)
+            self._complete_emergency()
 
     def _read_output(self, run: _Run, process: subprocess.Popen[bytes]) -> None:
         assert process.stderr is not None

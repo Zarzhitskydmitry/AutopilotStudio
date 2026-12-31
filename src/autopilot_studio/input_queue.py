@@ -46,10 +46,17 @@ class _Hold:
 class InputQueue:
     """Owns the active input adapter for one dispatcher and desktop."""
 
-    def __init__(self, controller: InputController, *, capacity: int = 128) -> None:
+    def __init__(
+        self,
+        controller: InputController,
+        *,
+        capacity: int = 128,
+        guarded_send: Callable[[Input, tuple[InputEvent, ...]], int] | None = None,
+    ) -> None:
         if capacity < 1:
             raise ValueError("Input queue capacity must be positive")
         self._controller = controller
+        self._guarded_send = guarded_send
         self._native = controller._active
         self._capacity = capacity
         self._condition = Condition()
@@ -110,6 +117,12 @@ class InputQueue:
             self._condition.notify()
             return self._emergency
 
+    def forget_owner(self, owner: InstanceId) -> None:
+        """Forget a retired owner after its cleanup ticket has completed."""
+        with self._condition:
+            self._owners.discard(owner)
+            self._stopped.discard(owner)
+
     def resume(self) -> None:
         """Explicitly allow new owners after successful emergency cleanup."""
         with self._condition:
@@ -123,11 +136,13 @@ class InputQueue:
     def close(self) -> None:
         with self._condition:
             self._closing = True
-        self.emergency_stop().result()
-        with self._condition:
-            self._shutdown = True
-            self._condition.notify()
-        self._thread.join()
+        try:
+            self.emergency_stop().result()
+        finally:
+            with self._condition:
+                self._shutdown = True
+                self._condition.notify()
+            self._thread.join()
 
     def _interrupt(self, owner: InstanceId | None) -> None:
         if self._working and (owner is None or self._working.input.owner == owner):
@@ -253,7 +268,11 @@ class InputQueue:
                 changes.append((key, held[key]))
         verify()
         wait(0)
-        accepted = self._native.send(events)
+        accepted = (
+            self._native.send(events)
+            if self._guarded_send is None
+            else self._guarded_send(command, events)
+        )
         for change in changes[:accepted]:
             if change is not None:
                 key, updated = change

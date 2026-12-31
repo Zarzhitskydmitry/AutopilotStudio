@@ -189,6 +189,12 @@ class DispatcherTests(unittest.TestCase):
             with self.assertRaises(TimeoutError):
                 RuntimeClient(namespace=self.namespace, autostart=False, timeout=0.12)
             self.assertEqual(clients[0].call("snapshot"), clients[-1].call("snapshot"))
+            with RuntimeClient(
+                namespace=self.namespace, emergency=True, autostart=False
+            ) as priority:
+                stopped = priority.call("emergency-stop")
+            self.assertIsNone(self.settled(clients[0], stopped)["error"])
+            self.assertTrue(clients[0].call("allow-launch", {"confirm": True})["allowed"])
             clients[-1].close()
             with self.connect() as resumed:
                 self.assertEqual(resumed.call("snapshot"), clients[0].call("snapshot"))

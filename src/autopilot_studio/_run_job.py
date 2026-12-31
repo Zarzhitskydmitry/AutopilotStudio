@@ -91,9 +91,15 @@ class ProcessJob:
 
     def cleanup(self, process: Popen[bytes], timeout: float) -> None:
         deadline = monotonic() + timeout
+        self.terminate()
+        process.wait(timeout=max(0, deadline - monotonic()))
+        self.wait_empty(deadline)
+
+    def terminate(self) -> None:
         if self.active() and not _terminate(self._handle, 1):
             raise c.WinError(c.get_last_error())
-        process.wait(timeout=max(0, deadline - monotonic()))
+
+    def wait_empty(self, deadline: float) -> None:
         while self.active():
             if monotonic() >= deadline:
                 raise TimeoutError("Process tree cleanup was not confirmed")

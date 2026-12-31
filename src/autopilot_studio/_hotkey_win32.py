@@ -1,6 +1,7 @@
 """Windows global hotkey registration for emergency input stop."""
 
 import ctypes as c
+from collections.abc import Callable
 from concurrent.futures import Future
 from ctypes import wintypes as w
 from enum import IntFlag
@@ -27,13 +28,24 @@ class HotkeyModifiers(IntFlag):
 class EmergencyHotkey:
     """Keep a configured hotkey active while the Windows input queue is in use."""
 
-    def __init__(self, queue: InputQueue, modifiers: HotkeyModifiers, virtual_key: int) -> None:
+    def __init__(
+        self,
+        queue: InputQueue | None,
+        modifiers: HotkeyModifiers,
+        virtual_key: int,
+        *,
+        on_stop: Callable[[], object] | None = None,
+    ) -> None:
         allowed = HotkeyModifiers.ALT | HotkeyModifiers.CTRL | HotkeyModifiers.SHIFT
         if not modifiers or int(modifiers) & ~int(allowed) or not 1 <= virtual_key <= 254:
             raise ValueError("Expected ALT, CTRL or SHIFT and a valid virtual key")
         if virtual_key == 0x7B:
             raise ValueError("Windows reserves F12 for the debugger")
-        self._queue = queue
+        if on_stop is None:
+            if queue is None:
+                raise ValueError("Expected emergency stop handler")
+            on_stop = queue.emergency_stop
+        self._stop_action = on_stop
         self._modifiers = int(modifiers) | 0x4000  # MOD_NOREPEAT
         self._key = virtual_key
         self._stop = Event()
@@ -69,7 +81,7 @@ class EmergencyHotkey:
                 while not self._stop.is_set():
                     if _peek(c.byref(message), None, _WM_HOTKEY, _WM_HOTKEY, 1):
                         if message.wParam == _HOTKEY_ID:
-                            self._queue.emergency_stop()
+                            self._stop_action()
                     self._stop.wait(0.02)
             finally:
                 if not _unregister(None, _HOTKEY_ID):
@@ -79,6 +91,6 @@ class EmergencyHotkey:
             if not self._ready.done():
                 self._ready.set_exception(error)
             else:
-                self._queue.emergency_stop()
+                self._stop_action()
         else:
             self._finished.set_result(None)

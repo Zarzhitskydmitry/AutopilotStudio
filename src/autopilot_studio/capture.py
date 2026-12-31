@@ -407,6 +407,11 @@ class CaptureService:
                     for backend in self._backends.values() if self._automatic else (self._backend,):
                         cleanup.callback(backend.close)
 
+    def forget_owner(self, owner: InstanceId) -> None:
+        """Forget a retired owner once all its operations have stopped."""
+        with self._condition:
+            self._stopped.discard(owner)
+
     def _get_backend(self, method: CaptureMethod | None) -> CaptureBackend:
         if method is None:
             return self._backend

@@ -2,8 +2,10 @@
 
 import argparse
 import json
+import os
 import subprocess
 import sys
+from contextlib import ExitStack
 from pathlib import Path
 from threading import Event, Lock, RLock, Thread, current_thread
 from time import monotonic, sleep
@@ -12,12 +14,16 @@ from typing import Self
 from uuid import UUID, uuid4
 
 from . import ipc
+from ._desktop_broker import DesktopGrant
 from ._project_state import parse_grants
 from .contracts import ErrorCode, InstanceId, InstanceState, OperationError, OperationId, ProjectId
 from .runtime import RunError, RunManager, RunSpec, _timeout, status_fields
+from .windows import WindowError
 
 if sys.platform == "win32":
     from . import _run_pipe
+    from ._desktop_watchdog import DesktopWatchdog
+    from ._hotkey_win32 import EmergencyHotkey, HotkeyModifiers
 
 _ROOT = str(Path(__file__).resolve().parents[1])
 _BOOTSTRAP = "import sys; sys.path.insert(0,sys.argv.pop(1)); from autopilot_studio.dispatcher import main; sys.exit(main())"
@@ -58,11 +64,14 @@ class RuntimeClient:
         namespace: str = "runtime",
         timeout: float = 5,
         autostart: bool = True,
+        emergency: bool = False,
     ) -> None:
         _windows()
         _timeout(timeout)
         self._lock = RLock()
         endpoint = _run_pipe.address(namespace)
+        if emergency:
+            endpoint = endpoint[0] + ".emergency", endpoint[1]
         deadline = monotonic() + timeout
         launched = False
         while True:
@@ -143,11 +152,81 @@ class RuntimeClient:
         return reply.operation_id if isinstance(reply, ipc.Accepted) else reply.result
 
 
-def serve(namespace: str = "runtime", *, idle: float = 30, shutdown: Event | None = None) -> None:
+def serve(
+    namespace: str = "runtime",
+    *,
+    idle: float = 30,
+    shutdown: Event | None = None,
+    independent: bool = False,
+) -> None:
     _windows()
     _timeout(idle)
     closed = Event() if shutdown is None else shutdown
-    listener = _run_pipe.Listener(_run_pipe.address(namespace), closed)
+    with ExitStack() as stack:
+        endpoint, sid = _run_pipe.address(namespace)
+        listener = _run_pipe.Listener((endpoint, sid), closed)
+        stack.callback(listener.close)
+        emergency = _run_pipe.Listener((endpoint + ".emergency", sid), closed)
+        stack.callback(emergency.close)
+        state = _safety_path(namespace, sid) if independent else None
+        watchdog = DesktopWatchdog(state, namespace) if state is not None else None
+        clean = False
+        try:
+            with RunManager(desktop_adapter=watchdog, safety_path=state) as manager:
+                configured = os.getenv(
+                    "AUTOPILOT_EMERGENCY_HOTKEY",
+                    "ctrl+alt+pause" if namespace == "runtime" else "off",
+                )
+                hotkey = _hotkey(configured, manager)
+                try:
+                    _serve_connections(manager, listener, emergency, closed, idle, watchdog)
+                finally:
+                    if hotkey is not None:
+                        hotkey.close()
+            clean = True
+        finally:
+            if watchdog is not None:
+                watchdog.close(clean=clean)
+
+
+def _safety_path(namespace: str, sid: str) -> Path:
+    root = os.getenv("AUTOPILOT_STUDIO_STATE_DIR") or str(
+        Path(os.environ["LOCALAPPDATA"]) / "AutoPilotStudio"
+    )
+    return Path(root) / "safety" / f"{sid}.{namespace}.state"
+
+
+def _hotkey(configured: str, manager: RunManager) -> EmergencyHotkey | None:
+    if configured.casefold() == "off":
+        return None
+    *keys, key = configured.casefold().split("+")
+    modifiers = {
+        "ctrl": HotkeyModifiers.CTRL,
+        "alt": HotkeyModifiers.ALT,
+        "shift": HotkeyModifiers.SHIFT,
+    }
+    available = {"pause": 0x13, **{f"f{index}": 111 + index for index in range(1, 25)}}
+    if (
+        not keys
+        or len(set(keys)) != len(keys)
+        or set(keys) - modifiers.keys()
+        or key not in available
+    ):
+        raise ValueError("Invalid emergency hotkey")
+    chosen = HotkeyModifiers(0)
+    for modifier in keys:
+        chosen |= modifiers[modifier]
+    return EmergencyHotkey(None, chosen, available[key], on_stop=manager.emergency_stop)
+
+
+def _serve_connections(
+    manager: RunManager,
+    listener: _run_pipe.Listener,
+    emergency: _run_pipe.Listener,
+    closed: Event,
+    idle: float,
+    watchdog: DesktopWatchdog | None,
+) -> None:
     lock = Lock()
     clients: set[Thread] = set()
 
@@ -160,38 +239,64 @@ def serve(namespace: str = "runtime", *, idle: float = 30, shutdown: Event | Non
             with lock:
                 clients.discard(current_thread())
 
-    with RunManager() as manager:
-        vacant_since = monotonic()
+    def emergency_listener() -> None:
         try:
             while not closed.is_set():
-                with lock:
-                    connection = listener.accept() if len(clients) < 32 else None
-                    if connection is not None:
-                        thread = Thread(target=run_client, args=(manager, connection), daemon=True)
-                        clients.add(thread)
-                        thread.start()
-                    connected = bool(clients)
-                if connected or any(
-                    item.state not in _FINISHED for item in manager.snapshot().instances
-                ):
-                    vacant_since = monotonic()
-                elif monotonic() - vacant_since >= idle:
-                    break
-                closed.wait(0.02)
-        finally:
-            closed.set()
-            listener.close()
+                connection = emergency.accept()
+                if connection is None:
+                    closed.wait(0.02)
+                    continue
+                try:
+                    _session(manager, connection, emergency_only=True)
+                finally:
+                    connection.close()
+        except OSError:
+            if not closed.is_set():
+                manager.emergency_stop()
+                closed.set()
+
+    priority = Thread(target=emergency_listener, name="emergency-ipc", daemon=True)
+    priority.start()
+    try:
+        vacant_since = monotonic()
+        while not closed.is_set():
+            if watchdog is not None:
+                watchdog.pulse()
             with lock:
-                remaining = tuple(clients)
-            for thread in remaining:
-                thread.join(1)
+                connection = listener.accept() if len(clients) < 32 else None
+                if connection is not None:
+                    thread = Thread(target=run_client, args=(manager, connection), daemon=True)
+                    clients.add(thread)
+                    thread.start()
+                connected = bool(clients)
+            if connected or any(
+                item.state not in _FINISHED for item in manager.snapshot().instances
+            ):
+                vacant_since = monotonic()
+            elif monotonic() - vacant_since >= idle:
+                break
+            closed.wait(0.02)
+    finally:
+        closed.set()
+        priority.join(1)
+        with lock:
+            remaining = tuple(clients)
+        for thread in remaining:
+            thread.join(1)
 
 
-def _session(manager: RunManager, link: _run_pipe.PipeLink) -> None:
+def _session(
+    manager: RunManager, link: _run_pipe.PipeLink, *, emergency_only: bool = False
+) -> None:
     gate = ipc.ServerSession()
     pending: set[OperationId] = set()
     try:
-        while (message := ipc.read(link)) is not None:
+        while True:
+            if emergency_only:
+                link.deadline = monotonic() + 1
+            message = ipc.read(link)
+            if message is None:
+                return
             accepted = gate.receive(message)
             if isinstance(accepted, ipc.HelloResult):
                 _reply(link, accepted)
@@ -200,6 +305,11 @@ def _session(manager: RunManager, link: _run_pipe.PipeLink) -> None:
                 continue
             reply: ipc.Success | ipc.Accepted | ipc.Failure
             try:
+                if emergency_only:
+                    if accepted.name != "emergency-stop" or accepted.arguments:
+                        raise RunError(ErrorCode.INVALID_REQUEST, "Expected emergency-stop")
+                    _reply(link, ipc.Accepted(accepted.request_id, manager.emergency_stop()))
+                    return
                 if accepted.name in _LONG:
                     pending = {key for key in pending if _is_pending(manager, key)}
                     if len(pending) >= 32:
@@ -238,7 +348,11 @@ def _dispatch(manager: RunManager, request: ipc.Request) -> ipc.Success | ipc.Ac
     name, data, request_id = request.name, request.arguments, request.request_id
     match name:
         case "start":
-            _fields(data, {"script", "project_id"}, {"args", "trusted", "capture_output", "grants"})
+            _fields(
+                data,
+                {"script", "project_id"},
+                {"args", "trusted", "capture_output", "grants", "desktop", "run_timeout"},
+            )
             argv = data.get("args", [])
             if not isinstance(argv, list):
                 raise ValueError("Script arguments must be a list")
@@ -250,9 +364,17 @@ def _dispatch(manager: RunManager, request: ipc.Request) -> ipc.Success | ipc.Ac
                     _flag(data.get("trusted", False)),
                     _flag(data.get("capture_output", False)),
                     parse_grants(data.get("grants", {})),
+                    _desktop_grant(data.get("desktop", {})),
+                    _run_timeout(data.get("run_timeout")),
                 )
             )
             return ipc.Accepted(request_id, operation)
+        case "allow-launch":
+            _fields(data, {"confirm"})
+            if not _flag(data["confirm"]):
+                raise RunError(ErrorCode.ACCESS_DENIED, "Explicit launch permission is required")
+            manager.allow_launch()
+            return ipc.Success(request_id, {"allowed": True})
         case "pause" | "resume" | "stop" | "restart" | "info" | "journal":
             _fields(data, {"instance_id"}, {"force"} if name == "stop" else set())
             instance = InstanceId(UUID(_text(data["instance_id"])))
@@ -360,6 +482,29 @@ def _flag(value: ipc.JsonValue) -> bool:
     return value
 
 
+def _desktop_grant(data: ipc.JsonValue) -> DesktopGrant:
+    if not isinstance(data, dict):
+        raise ValueError("Invalid desktop grant")
+    _fields(data, set(), {"titles", "input", "capture"})
+    titles = data.get("titles", [])
+    if not isinstance(titles, list):
+        raise ValueError("Expected a list of window titles")
+    return DesktopGrant(
+        tuple(_text(title) for title in titles),
+        _flag(data.get("input", False)),
+        _flag(data.get("capture", False)),
+    )
+
+
+def _run_timeout(value: ipc.JsonValue) -> float | None:
+    if value is None:
+        return None
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        raise ValueError("Invalid script watchdog timeout")
+    _timeout(value)
+    return value
+
+
 def _windows() -> None:
     if sys.platform != "win32":
         raise RunError(ErrorCode.UNSUPPORTED, "The dispatcher requires Windows")
@@ -385,7 +530,15 @@ def main(argv: list[str] | None = None) -> int:
     )
     start.add_argument("--arg", action="append", default=[])
     start.add_argument("--grant", action="append", default=[], metavar="NAMESPACE=RIGHT,RIGHT")
+    start.add_argument("--allow-window", action="append", default=[], metavar="TITLE")
+    start.add_argument("--allow-input", action="store_true")
+    start.add_argument("--allow-capture", action="store_true")
+    start.add_argument("--run-timeout", type=float)
     commands.add_parser("snapshot")
+    commands.add_parser("emergency-stop")
+    commands.add_parser("allow-launch").add_argument(
+        "--confirm", action="store_true", required=True
+    )
     for name in ("pause", "resume", "stop", "restart", "info", "journal"):
         command = commands.add_parser(name)
         command.add_argument("instance_id", type=UUID)
@@ -399,7 +552,7 @@ def main(argv: list[str] | None = None) -> int:
     arguments = parser.parse_args(argv)
     try:
         if arguments.command == "_serve":
-            serve(arguments.namespace, idle=arguments.idle)
+            serve(arguments.namespace, idle=arguments.idle, independent=True)
             return 0
         data: ipc.JsonObject = {}
         if arguments.command == "start":
@@ -421,19 +574,31 @@ def main(argv: list[str] | None = None) -> int:
             if grants:
                 parse_grants(grants)
                 data["grants"] = grants
+            if arguments.allow_window or arguments.allow_input or arguments.allow_capture:
+                data["desktop"] = {
+                    "titles": arguments.allow_window,
+                    "input": arguments.allow_input,
+                    "capture": arguments.allow_capture,
+                }
+            if arguments.run_timeout is not None:
+                data["run_timeout"] = arguments.run_timeout
+        elif arguments.command == "allow-launch":
+            data["confirm"] = arguments.confirm
         elif arguments.command in ("get_operation", "cancel_operation"):
             data["operation_id"] = str(arguments.operation_id)
         elif arguments.command == "events":
             data = {"dispatcher_id": str(arguments.dispatcher_id), "after": arguments.after}
-        elif arguments.command != "snapshot":
+        elif arguments.command not in ("snapshot", "emergency-stop"):
             data["instance_id"] = str(arguments.instance_id)
             if arguments.command == "stop":
                 data["force"] = arguments.force
-        with RuntimeClient(namespace=arguments.namespace) as client:
+        with RuntimeClient(
+            namespace=arguments.namespace, emergency=arguments.command == "emergency-stop"
+        ) as client:
             result = client.call(arguments.command, data)
         print(json.dumps({"operation_id": str(result)} if isinstance(result, UUID) else result))
         return 0
-    except (OSError, ValueError, RunError) as error:
+    except (OSError, ValueError, RunError, WindowError) as error:
         print(str(error), file=sys.stderr)
         return 1
 

@@ -8,6 +8,7 @@ from typing import Self
 from uuid import uuid4
 
 from . import _script_worker
+from ._desktop_broker import DesktopGrant
 from .capture import CaptureError, CaptureMethod, CaptureService
 from .contracts import (
     Click,
@@ -39,6 +40,7 @@ from .contracts import (
     TextInput,
     Window,
 )
+from .desktop import DesktopFrame, DesktopWindow, ManagedDesktop
 from .dispatcher import RuntimeClient
 from .input import InputController
 from .input_queue import InputQueue
@@ -81,6 +83,9 @@ __all__ = [
     "CompareOptions",
     "CoordinateOrigin",
     "CoordinateSpace",
+    "DesktopFrame",
+    "DesktopGrant",
+    "DesktopWindow",
     "Drag",
     "ErrorCode",
     "FilterOptions",
@@ -95,6 +100,7 @@ __all__ = [
     "KeySequence",
     "LocalOcr",
     "LowConfidence",
+    "ManagedDesktop",
     "MouseButton",
     "MouseMove",
     "NoMatch",

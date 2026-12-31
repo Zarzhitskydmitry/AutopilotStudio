@@ -106,6 +106,14 @@ jobs:
           python -m coverage report --include='*/cli.py' --fail-under=95
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           python -m coverage report --include='*/catalog.py' --fail-under=95
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          python -m coverage report --include='*/desktop.py' --fail-under=95
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          python -m coverage report --include='*/_desktop_broker.py' --fail-under=95
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          python -m coverage report --include='*/_desktop_watchdog.py' --fail-under=95
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          python -m coverage report --include='*/_safety_state.py' --fail-under=95
       - name: Build and verify the installed wheel
         run: |
           python -m pip wheel --no-build-isolation --no-deps --wheel-dir dist .

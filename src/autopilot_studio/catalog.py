@@ -114,6 +114,16 @@ _GROUPS: dict[
         (
             ("RuntimeClient.call", api.RuntimeClient.call, "Команда диспетчера запуска."),
             ("RunManager.start", api.RunManager.start, "Запуск Python-скрипта."),
+            (
+                "RunManager.emergency_stop",
+                api.RunManager.emergency_stop,
+                "Аварийный стоп всех запусков.",
+            ),
+            (
+                "RunManager.allow_launch",
+                api.RunManager.allow_launch,
+                "Разрешение запусков после очистки.",
+            ),
             ("RunManager.pause", api.RunManager.pause, "Пауза скрипта."),
             ("RunManager.resume", api.RunManager.resume, "Продолжение скрипта."),
             ("RunManager.stop", api.RunManager.stop, "Остановка скрипта."),
@@ -154,6 +164,25 @@ _GROUPS: dict[
             ("checkpoint", api.checkpoint, "Кооперативная точка управления."),
             ("sleep", api.sleep, "Отменяемый таймер."),
             ("sleep_async", api.sleep_async, "Асинхронный таймер."),
+        ),
+    ),
+    "desktop": (
+        ("RunError", "ValueError"),
+        "Управляемый скрипт Windows. Нужны разрешения на заголовки окон, ввод и захват.",
+        "autopilot run start ./script.py --project <UUID> --trust --allow-window 'Тестовое окно' --allow-input",
+        (
+            ("ManagedDesktop.select", api.ManagedDesktop.select, "Привязка разрешённого окна."),
+            (
+                "ManagedDesktop.send",
+                api.ManagedDesktop.send,
+                "Ввод через общую очередь диспетчера.",
+            ),
+            (
+                "ManagedDesktop.capture",
+                api.ManagedDesktop.capture,
+                "Кадр из общего кеша диспетчера.",
+            ),
+            ("ManagedDesktop.release", api.ManagedDesktop.release, "Освобождение своего кадра."),
         ),
     ),
 }

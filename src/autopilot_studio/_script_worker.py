@@ -52,6 +52,10 @@ def checkpoint(*, managed_only: bool = True) -> None:
 
 
 def project_request(name: str, data: ipc.JsonObject) -> ipc.JsonObject:
+    return request(f"project.{name}", data)
+
+
+def request(name: str, data: ipc.JsonObject) -> ipc.JsonObject:
     checkpoint()
     request_id = uuid4()
     with _condition:
@@ -60,7 +64,7 @@ def project_request(name: str, data: ipc.JsonObject) -> ipc.JsonObject:
         _responses[request_id] = None
     try:
         try:
-            _send(ipc.Request(request_id, f"project.{name}", data))
+            _send(ipc.Request(request_id, name, data))
         except OSError as error:
             raise RunError(ErrorCode.TARGET_UNAVAILABLE, "Project connection was lost") from error
         with _condition:
