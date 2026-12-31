@@ -314,13 +314,20 @@ class CaptureService:
             self._capture_lock.release()
 
     @contextmanager
-    def borrow(self, owner: InstanceId, ref: FrameRef) -> Iterator[Frame]:
+    def borrow(
+        self, owner: InstanceId, ref: FrameRef, *, validate_on_exit: bool = False
+    ) -> Iterator[Frame]:
         with self._condition:
             entry = self._entry(owner, ref)
             entry.pins += 1
             self._frames.move_to_end(ref.frame_id)
         try:
             yield entry.frame
+            if validate_on_exit:
+                with self._condition:
+                    self._check_owner(owner)
+                    if entry.revoked:
+                        raise CaptureError(ErrorCode.STALE_FRAME, "Frame access was revoked")
         finally:
             with self._condition:
                 entry.pins -= 1

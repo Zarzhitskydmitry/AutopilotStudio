@@ -72,6 +72,10 @@ jobs:
           python -m coverage report --include='*/_dxgi_win32.py' --fail-under=95
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           python -m coverage report --include='*/_wgc_win32.py' --fail-under=95
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          python -m coverage report --include='*/vision.py' --fail-under=95
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          python -m coverage report --include='*/_bmp.py' --fail-under=95
       - name: Build and verify the installed wheel
         run: |
           python -m pip wheel --no-build-isolation --no-deps --wheel-dir dist .
