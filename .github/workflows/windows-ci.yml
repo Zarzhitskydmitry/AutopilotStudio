@@ -91,6 +91,8 @@ jobs:
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           python -m coverage report --include='*/runtime.py' --fail-under=95
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          python -m coverage report --include='*/_gui_runtime.py' --fail-under=95
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
           python -m coverage report --include='*/dispatcher.py' --fail-under=95
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           python -m coverage report --include='*/_run_pipe.py' --fail-under=95

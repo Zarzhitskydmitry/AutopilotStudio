@@ -1,27 +1,43 @@
 """Local PySide6 workspace shell. The headless API and CLI need no Qt imports."""
 
+import hashlib
 import sys
+from dataclasses import dataclass
 from functools import partial
+from pathlib import Path
 from typing import Final
+from uuid import uuid4
 
 from PySide6.QtCore import QByteArray, QSettings, QSignalBlocker, Qt
-from PySide6.QtGui import QAction, QCloseEvent, QFontDatabase, QKeySequence
+from PySide6.QtGui import QAction, QCloseEvent, QKeySequence, QTextCursor
 from PySide6.QtWidgets import (
     QApplication,
     QComboBox,
     QDockWidget,
+    QFileDialog,
+    QHBoxLayout,
+    QInputDialog,
     QLabel,
+    QLineEdit,
     QMainWindow,
     QMessageBox,
-    QPlainTextEdit,
     QPushButton,
     QSizePolicy,
     QStackedWidget,
     QTabWidget,
     QToolBar,
+    QTreeWidget,
+    QTreeWidgetItem,
     QVBoxLayout,
     QWidget,
 )
+
+from ._gui_editor import PythonEditor
+from ._gui_runtime import RunPanel
+from ._project_environment import ProjectEnvironment
+from ._project_files import LOCK, MANIFEST, read_bytes, write_bytes
+from .contracts import RunError
+from .projects import AutosaveBuffer, Project, ProjectError, Source
 
 _AREA = Qt.DockWidgetArea
 _VERSION: Final = 1
@@ -67,7 +83,10 @@ _TEXT = {
     "debugger_body": ("Нет сеанса отладки", "No debugging session"),
     "profiler_body": ("Нет данных профилирования", "No profiling data"),
     "diagnostics_body": ("Нет диагностических сообщений", "No diagnostics"),
-    "editor_body": ("Пример Python · только чтение", "Python sample · read only"),
+    "editor_body": (
+        "Создайте проект или откройте файл Python.",
+        "Create a project or open a Python file.",
+    ),
     "tools_body": (
         "Захват, поиск и OCR доступны через CLI autopilot.",
         "Capture, vision, and OCR are available through the autopilot CLI.",
@@ -80,23 +99,125 @@ _TEXT = {
     ),
     "no_tabs": ("Нет открытых вкладок", "No open tabs"),
     "open_editor": ("Открыть редактор", "Open editor"),
+    "new_project": ("Новый проект…", "New project…"),
+    "open_project": ("Открыть проект…", "Open project…"),
+    "open_script": ("Открыть файл Python…", "Open Python file…"),
+    "new_file": ("Новый файл проекта…", "New project file…"),
+    "save_file": ("Сохранить файл", "Save file"),
+    "refresh_project": ("Обновить файлы проекта", "Refresh project files"),
+    "new_relative": ("Путь внутри проекта", "Path within project"),
+    "python_files": ("Файлы Python (*.py)", "Python files (*.py)"),
+    "project_error": (
+        "Операция с файлом проекта недоступна.",
+        "The project file operation is unavailable.",
+    ),
+    "file_exists": ("Файл уже существует.", "The file already exists."),
+    "save_conflict": (
+        "Файл изменился на диске. Изменения оставлены в редакторе.",
+        "The file changed on disk. Your edits are still in the editor.",
+    ),
+    "unsaved": ("Сохранить изменения в {}?", "Save changes to {}?"),
+    "restore_draft": (
+        "Загрузить черновик файла {} в редактор?",
+        "Load the draft of {} into the editor?",
+    ),
+    "draft_conflict": (
+        "Черновик и сохранённый файл {} различаются. Черновик сохранён отдельно.",
+        "The draft and saved file for {} have diverged. The draft is kept separately.",
+    ),
+    "find": ("Найти в файле", "Find in file"),
+    "find_next": ("Следующее", "Find next"),
+    "no_match": ("Совпадений нет", "No matches"),
+    "syntax": ("Строка {}, столбец {}: {}", "Line {}, column {}: {}"),
+    "profile": ("Профиль", "Profile"),
+    "launch": ("Запустить", "Run"),
+    "pause": ("Пауза", "Pause"),
+    "resume": ("Продолжить", "Resume"),
+    "stop": ("Остановить", "Stop"),
+    "force_stop": ("Прервать", "Force stop"),
+    "restart": ("Перезапустить", "Restart"),
+    "refresh": ("Обновить", "Refresh"),
+    "emergency": ("Остановить все", "Stop all"),
+    "allow_launch": ("Разрешить запуски", "Allow launches"),
+    "allow_prompt": (
+        "Разрешить новые запуски после аварийной остановки?",
+        "Allow new launches after the emergency stop?",
+    ),
+    "launch_prompt": ("Запустить доверенный скрипт {}?", "Run the trusted script {}?"),
+    "env_prepare": (
+        "При первом запуске будет создано окружение проекта.",
+        "The project environment will be created on first run.",
+    ),
+    "command_pending": ("Команда обрабатывается…", "Command pending…"),
+    "command_done": ("Команда выполнена", "Command completed"),
+    "runtime_idle": ("Диспетчер не запущен", "Dispatcher is not running"),
+    "runtime_error": ("Команда диспетчера недоступна.", "The dispatcher operation is unavailable."),
+    "runtime_lost": (
+        "Связь с диспетчером потеряна. Проверьте состояние запуска.",
+        "Connection to the dispatcher lost. Check the run state.",
+    ),
+    "runtime_reconnected": ("Подключён новый диспетчер.", "Connected to a new dispatcher."),
+    "runtime_restored": ("Связь с диспетчером восстановлена.", "Dispatcher connection restored."),
+    "run_name": ("Скрипт", "Script"),
+    "run_state": ("Состояние", "State"),
+    "run_id": ("Экземпляр", "Instance"),
+    "run_fallback": ("Скрипт", "Script"),
+    "run_elapsed": ("Время: {:.1f} с", "Elapsed: {:.1f} s"),
+    "run_pid": ("PID: {}", "PID: {}"),
+    "run_exit_code": ("Код выхода: {}", "Exit code: {}"),
+    "no_run_selected": (
+        "Выберите экземпляр для просмотра журнала.",
+        "Select an instance to view its journal.",
+    ),
+    "state_starting": ("Запускается", "Starting"),
+    "state_running": ("Выполняется", "Running"),
+    "state_pausing": ("Пауза ожидается", "Pause pending"),
+    "state_paused": ("На паузе", "Paused"),
+    "state_stopping": ("Останавливается", "Stopping"),
+    "state_stopped": ("Остановлен", "Stopped"),
+    "state_failed": ("Ошибка", "Failed"),
 }
-_SAMPLE = (
-    "from decimal import Decimal\n\n"
-    "from autopilot_studio.api import parse_number\n\n\n"
-    'reading = parse_number("25%", "en-US")\n'
-    "print(reading.value * Decimal(100))\n"
-)
+_USER = Qt.ItemDataRole.UserRole
+
+
+@dataclass
+class _Document:
+    path: Path
+    name: str
+    project: Project | None
+    revision: str
+    saved: str
+    crlf: bool
+    bom: bool
+    autosave: AutosaveBuffer | None
+
+    def serialize(self, text: str) -> str:
+        body = text.replace("\n", "\r\n") if self.crlf else text
+        return ("\ufeff" if self.bom else "") + body
+
+
+def _read_script(path: Path) -> Source:
+    data = read_bytes(path)
+    return Source(data.decode("utf-8"), hashlib.sha256(data).hexdigest())
 
 
 class Workspace(QMainWindow):
     """Two independent dock arrangements with shared tabs and language."""
 
-    def __init__(self, settings: QSettings) -> None:
+    def __init__(self, settings: QSettings, *, namespace: str = "runtime") -> None:
         super().__init__()
         self.settings = settings
         self.mode = self._choice("mode", _MODES)
         self.language = self._choice("language", _LANGUAGES)
+        self.project: Project | None = None
+        self.open_documents: dict[PythonEditor, _Document] = {}
+        self.standalone_id = str(uuid4())
+        self.runtime = RunPanel(self._text, namespace)
+        self.runtime.buttons["launch"].clicked.connect(self.launch)
+        self.runtime.buttons["emergency"].clicked.connect(
+            partial(self.runtime.submit, "emergency-stop", {})
+        )
+        self.runtime.buttons["allow_launch"].clicked.connect(self._allow_launch)
         self.setWindowTitle("AutoPilot Studio")
         self.resize(1120, 720)
         font = self.font()
@@ -137,13 +258,7 @@ class Workspace(QMainWindow):
             layout.setContentsMargins(18, 18, 18, 18)
             self.page_labels[key] = self._label(layout)
             if key == "editor":
-                self.editor = QPlainTextEdit(_SAMPLE)
-                self.editor.setReadOnly(True)
-                fixed = QFontDatabase.systemFont(QFontDatabase.SystemFont.FixedFont)
-                if self.font().pointSizeF() > fixed.pointSizeF():
-                    fixed.setPointSizeF(self.font().pointSizeF())
-                self.editor.setFont(fixed)
-                layout.addWidget(self.editor)
+                self._build_editor(layout)
             else:
                 layout.addStretch()
             self.pages[key] = page
@@ -154,7 +269,20 @@ class Workspace(QMainWindow):
             layout = QVBoxLayout(content)
             layout.setContentsMargins(14, 14, 14, 14)
             self.dock_labels[key] = self._label(layout)
-            layout.addStretch()
+            if key == "project":
+                self.project_tree = QTreeWidget()
+                self.project_tree.setHeaderHidden(True)
+                self.project_tree.itemActivated.connect(self._activate_tree_file)
+                layout.addWidget(self.project_tree)
+                self.project_tree.hide()
+            elif key == "runs":
+                self.dock_labels[key].hide()
+                layout.addWidget(self.runtime)
+            elif key == "journal":
+                self.dock_labels[key].hide()
+                layout.addWidget(self.runtime.journal_panel)
+            else:
+                layout.addStretch()
             dock.setWidget(content)
             self.docks[key] = dock
             self.panels_menu.addAction(dock.toggleViewAction())
@@ -174,6 +302,7 @@ class Workspace(QMainWindow):
             if index >= 0:
                 self.tabs.setCurrentIndex(index)
         self._sync_tabs()
+        self._active_document()
 
     def _choice(self, key: str, values: tuple[str, ...]) -> str:
         value = self.settings.value(key)
@@ -182,12 +311,26 @@ class Workspace(QMainWindow):
     @staticmethod
     def _label(layout: QVBoxLayout) -> QLabel:
         label = QLabel()
+        label.setTextFormat(Qt.TextFormat.PlainText)
         label.setWordWrap(True)
         layout.addWidget(label)
         return label
 
     def _build_navigation(self) -> None:
         self.file_menu = self.menuBar().addMenu("")
+        self.project_actions: dict[str, QAction] = {}
+        for key, handler in (
+            ("new_project", self._choose_new_project),
+            ("open_project", self._choose_project),
+            ("open_script", self._choose_script),
+            ("new_file", self._choose_new_file),
+            ("save_file", self.save_current),
+            ("refresh_project", self.refresh_project),
+        ):
+            self.project_actions[key] = self.file_menu.addAction("", handler)
+        self.project_actions["open_script"].setShortcut(QKeySequence.StandardKey.Open)
+        self.project_actions["save_file"].setShortcut(QKeySequence.StandardKey.Save)
+        self.file_menu.addSeparator()
         self.exit_action = self.file_menu.addAction("", self.close)
         self.exit_action.setShortcut(QKeySequence.StandardKey.Quit)
         self.view_menu = self.menuBar().addMenu("")
@@ -197,7 +340,7 @@ class Workspace(QMainWindow):
         self.page_actions["help"].setShortcut(QKeySequence.StandardKey.HelpContents)
         self.close_action = QAction(self)
         self.close_action.setShortcut(QKeySequence.StandardKey.Close)
-        self.close_action.triggered.connect(lambda: self.close_page(self.tabs.currentIndex()))
+        self.close_action.triggered.connect(self._close_current)
         self.file_menu.insertAction(self.exit_action, self.close_action)
         self.panels_menu = self.view_menu.addMenu("")
         self.reset_action = self.view_menu.addAction("", self.reset_layout)
@@ -238,6 +381,14 @@ class Workspace(QMainWindow):
         self.exit_action.setText(self._text("exit"))
         self.close_action.setText(self._text("close_tab"))
         self.reset_action.setText(self._text("reset"))
+        for key, action in self.project_actions.items():
+            action.setText(self._text(key))
+        self.project_tree.setAccessibleName(self._text("project"))
+        self.documents.setAccessibleName(self._text("editor"))
+        self.find_field.setPlaceholderText(self._text("find"))
+        self.find_field.setAccessibleName(self._text("find"))
+        self.find_button.setText(self._text("find_next"))
+        self.runtime.translate()
         self.empty_label.setText(self._text("no_tabs"))
         self.empty_button.setText(self._text("open_editor"))
         self.mode_label.setText(self._text("mode"))
@@ -260,7 +411,435 @@ class Workspace(QMainWindow):
             index = self.tabs.indexOf(page)
             if index >= 0:
                 self.tabs.setTabText(index, self._text(key))
-        self.editor.setAccessibleName(self._text("editor_body"))
+        if self.project is not None:
+            self.dock_labels["project"].setText(self.project.manifest.name)
+        self._show_diagnostic()
+
+    def _build_editor(self, layout: QVBoxLayout) -> None:
+        self.documents = QTabWidget()
+        self.documents.setMovable(True)
+        self.documents.setTabsClosable(True)
+        self.documents.tabCloseRequested.connect(self._close_document)
+        self.documents.currentChanged.connect(self._active_document)
+        self.find_field = QLineEdit()
+        self.find_button = QPushButton()
+        self.find_field.returnPressed.connect(self.find_next)
+        self.find_button.clicked.connect(self.find_next)
+        self.find_row = QWidget()
+        controls = QHBoxLayout(self.find_row)
+        controls.setContentsMargins(0, 0, 0, 0)
+        controls.addWidget(self.find_field)
+        controls.addWidget(self.find_button)
+        find_action = QAction(self)
+        find_action.setShortcut(QKeySequence.StandardKey.Find)
+        find_action.triggered.connect(self._find_focus)
+        self.addAction(find_action)
+        self.diagnostic = self._label(layout)
+        self.diagnostic.hide()
+        layout.addWidget(self.find_row)
+        layout.addWidget(self.documents, 1)
+
+    def _find_focus(self) -> None:
+        if self.documents.count():
+            self.open_page("editor")
+            self.find_field.setFocus()
+            self.find_field.selectAll()
+
+    def find_next(self) -> None:
+        editor = self.documents.currentWidget()
+        query = self.find_field.text()
+        if not isinstance(editor, PythonEditor) or not query:
+            return
+        cursor = editor.textCursor()
+        if editor.find(query):
+            return
+        editor.moveCursor(QTextCursor.MoveOperation.Start)
+        if not editor.find(query):
+            editor.setTextCursor(cursor)
+            self._notice(self._text("no_match"))
+
+    def _notice(self, message: str) -> None:
+        self.statusBar().showMessage(message, 8000)
+
+    def _file_error(self, error: BaseException) -> None:
+        self._notice(str(error) if isinstance(error, RunError) else self._text("project_error"))
+
+    def _choose_new_project(self) -> None:
+        name, _ = QFileDialog.getSaveFileName(self, self._text("new_project"))
+        if name:
+            self.load_project(Path(name), create=True)
+
+    def _choose_project(self) -> None:
+        folder = QFileDialog.getExistingDirectory(self, self._text("open_project"))
+        if folder:
+            self.load_project(Path(folder))
+
+    def _choose_script(self) -> None:
+        name, _ = QFileDialog.getOpenFileName(
+            self, self._text("open_script"), "", self._text("python_files")
+        )
+        if name:
+            try:
+                path = Path(name).resolve(strict=True)
+                project = self.project
+                if project is not None and path.is_relative_to(project.root):
+                    self.open_file(path, project, path.relative_to(project.root).as_posix())
+                elif path.suffix.lower() == ".py":
+                    self.open_file(path)
+                else:
+                    self._notice(self._text("project_error"))
+            except (OSError, ProjectError) as error:
+                self._file_error(error)
+
+    def _choose_new_file(self) -> None:
+        project = self.project
+        if project is None:
+            return
+        name, accepted = QInputDialog.getText(
+            self, self._text("new_file"), self._text("new_relative")
+        )
+        if not accepted or not name:
+            return
+        try:
+            if project.path(name).exists():
+                self._notice(self._text("file_exists"))
+                return
+            project.save(name, "")
+            self.refresh_project()
+            self.open_file(project.path(name), project, name)
+        except (ProjectError, OSError, UnicodeError) as error:
+            self._file_error(error)
+
+    def load_project(self, path: Path, *, create: bool = False) -> None:
+        try:
+            discard = self._confirm_close(tuple(self.open_documents))
+            if discard is None:
+                return
+            project = Project.create(path) if create else Project.open(path)
+            self._discard_drafts(discard)
+        except (ProjectError, OSError, UnicodeError) as error:
+            self._file_error(error)
+            return
+        for editor in tuple(self.open_documents):
+            self._remove_document(editor)
+        self.project = project
+        self.setWindowTitle(f"AutoPilot Studio — {project.manifest.name}")
+        self.runtime.profiles.clear()
+        self.runtime.profiles.addItems([name for name, _ in project.manifest.profiles])
+        self.runtime.profiles.setCurrentText("default")
+        self.refresh_project()
+        profile = dict(project.manifest.profiles)[self.runtime.profiles.currentText()]
+        try:
+            self.open_file(project.path(profile.entry), project, profile.entry)
+        except ProjectError as error:
+            self._file_error(error)
+        self._active_document()
+        self.runtime.refresh()
+
+    def refresh_project(self) -> None:
+        project = self.project
+        if project is None:
+            return
+        self.project_tree.clear()
+        directories: dict[str, QTreeWidgetItem] = {}
+        root = self.project_tree.invisibleRootItem()
+        try:
+            for name in project.files():
+                if name in (MANIFEST, LOCK, ".gitignore"):
+                    continue
+                parent = root
+                *folders, base = name.split("/")
+                for index, folder in enumerate(folders, start=1):
+                    key = "/".join(folders[:index])
+                    if key not in directories:
+                        directories[key] = QTreeWidgetItem(parent, [folder])
+                    parent = directories[key]
+                item = QTreeWidgetItem(parent, [base])
+                item.setData(0, _USER, name)
+        except OSError as error:
+            self._file_error(error)
+        self.project_tree.expandToDepth(0)
+        self.project_tree.show()
+        self.dock_labels["project"].setText(project.manifest.name)
+
+    def _activate_tree_file(self, item: QTreeWidgetItem) -> None:
+        name, project = item.data(0, _USER), self.project
+        if not isinstance(name, str) or project is None:
+            return
+        try:
+            self.open_file(project.path(name), project, name)
+        except ProjectError as error:
+            self._file_error(error)
+
+    def open_file(self, path: Path, project: Project | None = None, name: str = "") -> None:
+        name = name or path.name
+        for editor, document in self.open_documents.items():
+            if document.path == path:
+                self.open_page("editor")
+                self.documents.setCurrentWidget(editor)
+                editor.setFocus()
+                return
+        try:
+            source = project.read(name) if project is not None else _read_script(path)
+            draft = project.draft(name) if project is not None else None
+            autosave = (
+                AutosaveBuffer(project, name, source.revision) if project is not None else None
+            )
+        except (ProjectError, UnicodeError, OSError) as error:
+            self._file_error(error)
+            return
+        saved = source.text.removeprefix("\ufeff").replace("\r\n", "\n").replace("\r", "\n")
+        initial = saved
+        if draft is not None:
+            if draft.conflict:
+                self._notice(self._text("draft_conflict").format(name))
+                autosave = None
+            elif self._confirm(self._text("restore_draft").format(name)):
+                initial = (
+                    draft.text.removeprefix("\ufeff").replace("\r\n", "\n").replace("\r", "\n")
+                )
+            else:
+                autosave = None
+        editor = PythonEditor(initial, python=path.suffix.lower() == ".py")
+        editor.setAccessibleName(name)
+        self.open_documents[editor] = _Document(
+            path,
+            name,
+            project,
+            source.revision,
+            saved,
+            "\r\n" in source.text and "\n" not in source.text.replace("\r\n", ""),
+            source.text.startswith("\ufeff"),
+            autosave,
+        )
+        editor.textChanged.connect(partial(self._edited, editor))
+        editor.analysis_timer.timeout.connect(self._show_diagnostic)
+        index = self.documents.addTab(editor, path.name)
+        self.documents.setTabToolTip(index, str(path))
+        self.documents.setCurrentIndex(index)
+        self.open_page("editor")
+        self._active_document()
+        if initial != saved:
+            self._edited(editor)
+        editor.setFocus()
+
+    def _edited(self, editor: PythonEditor) -> None:
+        document = self.open_documents[editor]
+        dirty = editor.toPlainText() != document.saved
+        index = self.documents.indexOf(editor)
+        self.documents.setTabText(index, document.path.name + (" *" if dirty else ""))
+        if document.autosave is not None:
+            if dirty:
+                document.autosave.update(document.serialize(editor.toPlainText()))
+            else:
+                try:
+                    document.autosave.discard()
+                except (ProjectError, OSError) as error:
+                    self._file_error(error)
+
+    def _active_document(self) -> None:
+        editor = self.documents.currentWidget()
+        active = isinstance(editor, PythonEditor)
+        self.documents.setVisible(active)
+        self.find_row.setVisible(active)
+        self.page_labels["editor"].setVisible(not active)
+        self.project_actions["save_file"].setEnabled(active)
+        for key in ("new_file", "refresh_project"):
+            self.project_actions[key].setEnabled(self.project is not None)
+        standalone = (
+            isinstance(editor, PythonEditor) and self.open_documents[editor].project is None
+        )
+        self.runtime.profiles.setEnabled(self.project is not None and not standalone)
+        self.runtime.set_launch_ready(
+            (isinstance(editor, PythonEditor) and editor.is_python)
+            or (self.project is not None and not standalone)
+        )
+        self._show_diagnostic()
+
+    def _show_diagnostic(self) -> None:
+        editor = self.documents.currentWidget()
+        error = editor.syntax_error if isinstance(editor, PythonEditor) else None
+        text = self._text("syntax").format(error.lineno, error.offset, error.msg) if error else ""
+        self.diagnostic.setText(text)
+        self.diagnostic.setVisible(bool(text))
+        if self.mode == "advanced":
+            self.dock_labels["diagnostics"].setText(text or self._text("diagnostics_body"))
+
+    def _save(self, editor: PythonEditor) -> bool:
+        document = self.open_documents[editor]
+        text = editor.toPlainText()
+        if text == document.saved:
+            return True
+        project = document.project
+        try:
+            source = (
+                project.read(document.name) if project is not None else _read_script(document.path)
+            )
+            if source.revision != document.revision:
+                self._notice(self._text("save_conflict"))
+                return False
+            body = document.serialize(text)
+            if project is not None:
+                source = project.save(document.name, body)
+            else:
+                write_bytes(document.path.parent, document.path, body.encode("utf-8"))
+                source = _read_script(document.path)
+            document.revision, document.saved = source.revision, text
+            editor.document().setModified(False)
+            self.documents.setTabText(self.documents.indexOf(editor), document.path.name)
+        except (OSError, UnicodeError, ProjectError) as error:
+            self._file_error(error)
+            return False
+        if project is not None and document.autosave is not None:
+            previous = document.autosave
+            document.autosave = AutosaveBuffer(project, document.name, source.revision)
+            try:
+                previous.discard()
+            except (OSError, ProjectError) as error:
+                self._file_error(error)
+        return True
+
+    def save_current(self) -> None:
+        editor = self.documents.currentWidget()
+        if isinstance(editor, PythonEditor):
+            self._save(editor)
+
+    def _confirm(self, message: str) -> bool:
+        return (
+            QMessageBox.question(
+                self,
+                self.windowTitle(),
+                message,
+                QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
+                QMessageBox.StandardButton.No,
+            )
+            == QMessageBox.StandardButton.Yes
+        )
+
+    def _confirm_close(self, editors: tuple[PythonEditor, ...]) -> list[_Document] | None:
+        discard = []
+        for editor in editors:
+            document = self.open_documents[editor]
+            if editor.toPlainText() == document.saved:
+                continue
+            choice = QMessageBox.question(
+                self,
+                self.windowTitle(),
+                self._text("unsaved").format(document.name),
+                QMessageBox.StandardButton.Save
+                | QMessageBox.StandardButton.Discard
+                | QMessageBox.StandardButton.Cancel,
+                QMessageBox.StandardButton.Save,
+            )
+            if choice == QMessageBox.StandardButton.Save:
+                if not self._save(editor):
+                    return None
+            elif choice == QMessageBox.StandardButton.Discard:
+                discard.append(document)
+            else:
+                return None
+        return discard
+
+    @staticmethod
+    def _discard_drafts(discard: list[_Document]) -> None:
+        for document in discard:
+            if document.autosave is not None:
+                document.autosave.discard()
+
+    def _can_close(self, editors: tuple[PythonEditor, ...]) -> bool:
+        discard = self._confirm_close(editors)
+        if discard is None:
+            return False
+        try:
+            self._discard_drafts(discard)
+        except (ProjectError, OSError) as error:
+            self._file_error(error)
+            return False
+        return True
+
+    def _close_document(self, index: int) -> None:
+        editor = self.documents.widget(index)
+        if isinstance(editor, PythonEditor) and self._can_close((editor,)):
+            self._remove_document(editor)
+
+    def _remove_document(self, editor: PythonEditor) -> None:
+        self.documents.removeTab(self.documents.indexOf(editor))
+        del self.open_documents[editor]
+        editor.deleteLater()
+
+    def launch(self) -> None:
+        editor = self.documents.currentWidget()
+        active = self.open_documents[editor] if isinstance(editor, PythonEditor) else None
+        project = active.project if active is not None else self.project
+        if project is None:
+            if not isinstance(editor, PythonEditor) or not editor.is_python or active is None:
+                return
+            editor.analyze()
+            self._show_diagnostic()
+            if editor.syntax_error is None and self._confirm(
+                self._text("launch_prompt").format(active.path)
+            ):
+                if self._save(editor):
+                    self.runtime.submit(
+                        "start",
+                        {
+                            "script": str(active.path),
+                            "project_id": self.standalone_id,
+                            "trusted": True,
+                            "capture_output": True,
+                        },
+                        active.path.name,
+                    )
+            return
+        profile_name = self.runtime.profiles.currentText()
+        profile = dict(project.manifest.profiles).get(profile_name)
+        if profile is None:
+            return
+        try:
+            entry = project.path(profile.entry)
+            environment = ProjectEnvironment(project)
+            prepare = (
+                environment.create
+                if profile.environment == "project"
+                and not project.manifest.dependencies
+                and not (project.root / LOCK).exists()
+                and not environment.executable.exists()
+                else None
+            )
+        except (ProjectError, OSError) as error:
+            self._file_error(error)
+            return
+        for document_editor, document in self.open_documents.items():
+            if document.path == entry:
+                document_editor.analyze()
+                if document_editor.syntax_error is not None:
+                    self.documents.setCurrentWidget(document_editor)
+                    self._show_diagnostic()
+                    return
+        prompt = self._text("launch_prompt").format(entry)
+        if prepare is not None:
+            prompt += "\n" + self._text("env_prepare")
+        if not self._confirm(prompt):
+            return
+        if not all(
+            self._save(item) for item, doc in self.open_documents.items() if doc.project is project
+        ):
+            return
+        self.runtime.submit(
+            "start_project",
+            {
+                "root": str(project.root),
+                "profile": profile_name,
+                "trusted": True,
+                "capture_output": not profile.secret_refs,
+            },
+            entry.name,
+            prepare,
+        )
+
+    def _allow_launch(self) -> None:
+        if self._confirm(self._text("allow_prompt")):
+            self.runtime.submit("allow-launch", {"confirm": True})
 
     def open_page(self, key: str) -> None:
         page = self.pages[key]
@@ -274,6 +853,12 @@ class Workspace(QMainWindow):
         if 0 <= index < self.tabs.count():
             self.tabs.removeTab(index)
             self._sync_tabs()
+
+    def _close_current(self) -> None:
+        if self.tabs.currentWidget() is self.pages["editor"] and self.documents.count():
+            self._close_document(self.documents.currentIndex())
+        else:
+            self.close_page(self.tabs.currentIndex())
 
     def _sync_tabs(self) -> None:
         has_tabs = self.tabs.count() > 0
@@ -293,6 +878,7 @@ class Workspace(QMainWindow):
         with QSignalBlocker(self.mode_picker):
             self.mode_picker.setCurrentIndex(_MODES.index(mode))
         self._restore_layout()
+        self._show_diagnostic()
 
     def reset_layout(self) -> None:
         for key, (area, basic) in _PANELS.items():
@@ -326,6 +912,12 @@ class Workspace(QMainWindow):
                 self.docks[key].hide()
 
     def closeEvent(self, event: QCloseEvent) -> None:
+        if not self._can_close(tuple(self.open_documents)):
+            event.ignore()
+            return
+        self.runtime.shutdown()
+        for editor in tuple(self.open_documents):
+            self._remove_document(editor)
         self.settings.setValue("geometry", self.saveGeometry())
         self.settings.setValue(f"docks/{self.mode}", self.saveState(_VERSION))
         self.settings.setValue("mode", self.mode)

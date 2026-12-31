@@ -72,6 +72,7 @@ class RunInfo:
     forced: bool
     cleanup_confirmed: bool
     error: OperationError | None = None
+    script: Path | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -392,6 +393,7 @@ class RunManager:
                 run.forced,
                 run.cleanup,
                 run.failure,
+                run.spec.script,
             )
 
     def journal(self, instance: InstanceId) -> tuple[JournalEntry, ...]:

@@ -422,6 +422,7 @@ def _dispatch(manager: RunManager, request: ipc.Request) -> ipc.Success | ipc.Ac
                     "exit_code": run.exit_code,
                     "forced": run.forced,
                     "cleanup_confirmed": run.cleanup_confirmed,
+                    "script": str(run.script) if run.script is not None else None,
                     "error": (
                         {"code": run.error.code.value, "message": run.error.message}
                         if run.error is not None

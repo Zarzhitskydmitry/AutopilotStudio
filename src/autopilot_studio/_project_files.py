@@ -6,6 +6,7 @@ import re
 import stat
 from pathlib import Path
 from tempfile import NamedTemporaryFile
+from time import sleep
 
 from .contracts import ErrorCode, RunError
 
@@ -113,8 +114,16 @@ def write_bytes(root: Path, path: Path, data: bytes) -> None:
             stream.write(data)
             stream.flush()
             os.fsync(stream.fileno())
-        contained(root, relative, user=False)
-        temporary.replace(path)
+        for attempt in range(3):
+            contained(root, relative, user=False)
+            try:
+                temporary.replace(path)
+                break
+            except PermissionError as error:
+                # Windows can briefly deny replacement while a reader has the file open.
+                if getattr(error, "winerror", None) not in (5, 32, 33) or attempt == 2:
+                    raise
+                sleep(0.03 * (attempt + 1))
     finally:
         if temporary is not None:
             temporary.unlink(missing_ok=True)
