@@ -348,7 +348,10 @@ class WindowsOcrTests(unittest.TestCase):
             )
             inputs = (
                 (OcrOptions(area=Rect(0, 0, 540, 125, space)), "HELLO WORLD\nSECOND LINE"),
-                (OcrOptions(("rus",), OcrMode.LINE, Rect(0, 123, 540, 66, space)), "Привет, русский текст"),
+                (
+                    OcrOptions(("rus",), OcrMode.LINE, Rect(0, 123, 540, 66, space)),
+                    "Привет, русский текст",
+                ),
                 (
                     OcrOptions(
                         mode=OcrMode.LINE, area=Rect(0, 190, 115, 68, space), digits_only=True

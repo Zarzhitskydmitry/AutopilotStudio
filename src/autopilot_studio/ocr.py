@@ -4,7 +4,7 @@ import os
 import re
 import subprocess
 import sys
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from enum import StrEnum
 from pathlib import Path
 from struct import pack
@@ -13,8 +13,19 @@ from typing import Protocol
 
 from ._ocr_winrt import WINDOWS_OCR_SCRIPT
 from .capture import CaptureError, CaptureService
-from .contracts import ErrorCode, Frame, FrameRef, InstanceId, OcrResult, OcrSpan, Rect
-from .pixels import _Operation, _region
+from .contracts import (
+    ErrorCode,
+    Frame,
+    FrameRef,
+    InstanceId,
+    LowConfidence,
+    NoMatch,
+    OcrResult,
+    OcrSpan,
+    Rect,
+)
+from .ocr_numbers import NumberKind, NumberReading, extract_number
+from .pixels import FilterOptions, ProcessedImage, _filter, _Operation, _region
 
 _MAX_PIXELS = 16 * 1024 * 1024
 _MAX_OUTPUT = 16 * 1024 * 1024
@@ -37,12 +48,14 @@ class OcrOptions:
     whitelist: str | None = None
     timeout: float = 10.0
     cancel: Event | None = None
+    preprocessing: FilterOptions | None = None
 
 
 @dataclass(frozen=True, slots=True)
 class OcrImage:
     area: Rect
     bmp: bytes
+    raster_size: tuple[int, int] | None = None
 
 
 class OcrAdapter(Protocol):
@@ -82,10 +95,34 @@ class OcrService:
             raise CaptureError(ErrorCode.INVALID_REQUEST, "Invalid OCR character whitelist")
         with self._captures.borrow(owner, ref, validate_on_exit=True) as frame:
             area = _region(frame, options.area)
-            image = OcrImage(area, _encode_bmp(frame, area, operation))
+            processed = None
+            if options.preprocessing is not None:
+                if options.preprocessing.area not in (None, area):
+                    raise CaptureError(
+                        ErrorCode.INVALID_REQUEST, "OCR preprocessing must use the OCR area"
+                    )
+                processed = _filter(frame, replace(options.preprocessing, area=area), operation)
+            dimensions = (processed.width, processed.height) if processed is not None else None
+            image = OcrImage(area, _encode_bmp(frame, area, operation, processed), dimensions)
             result = self._adapter.recognize(image, options, operation)
             operation.check()
             return result
+
+    def recognize_number(
+        self,
+        owner: InstanceId,
+        ref: FrameRef,
+        locale: str,
+        *,
+        options: OcrOptions = OcrOptions(),
+        label: str | None = None,
+        min_confidence: float | None = 0.8,
+        expected: NumberKind | None = None,
+    ) -> NumberReading | NoMatch | LowConfidence:
+        result = self.recognize(owner, ref, options)
+        return extract_number(
+            result, locale, label=label, min_confidence=min_confidence, expected=expected
+        )
 
 
 class TesseractOcr:
@@ -130,7 +167,7 @@ class TesseractOcr:
         code, output = _run(arguments + ("-c", "tessedit_create_tsv=1"), image.bmp, operation)
         if code != 0:
             raise CaptureError(ErrorCode.TARGET_UNAVAILABLE, "Local Tesseract recognition failed")
-        return _parse_tsv(output, image.area, "tesseract", operation)
+        return _parse_tsv(output, image, "tesseract", operation)
 
 
 class WindowsOcr:
@@ -170,10 +207,32 @@ class WindowsOcr:
             )
         if code != 0:
             raise CaptureError(ErrorCode.TARGET_UNAVAILABLE, "Local Windows OCR recognition failed")
-        result = _parse_tsv(output, image.area, "windows-ocr", operation)
+        result = _parse_tsv(output, image, "windows-ocr", operation)
         if options.mode == OcrMode.LINE and len(result.lines) > 1:
             raise CaptureError(ErrorCode.INVALID_REQUEST, "Windows OCR found more than one line")
         return result
+
+
+class LocalOcr:
+    """Try local engines in the requested order when a capability is unavailable."""
+
+    def __init__(self, adapters: tuple[TesseractOcr | WindowsOcr, ...]) -> None:
+        if not adapters or any(
+            not isinstance(adapter, (TesseractOcr, WindowsOcr)) for adapter in adapters
+        ):
+            raise ValueError("Select at least one built-in local OCR adapter")
+        self._adapters = adapters
+
+    def recognize(self, image: OcrImage, options: OcrOptions, operation: _Operation) -> OcrResult:
+        for adapter in self._adapters[:-1]:
+            operation.check()
+            try:
+                return adapter.recognize(image, options, operation)
+            except CaptureError as error:
+                if error.code != ErrorCode.UNSUPPORTED:
+                    raise
+        operation.check()
+        return self._adapters[-1].recognize(image, options, operation)
 
 
 def _tesseract_path(configured: Path | None) -> str:
@@ -243,24 +302,35 @@ def _run(
         ) from error
 
 
-def _encode_bmp(frame: Frame, area: Rect, operation: _Operation) -> bytes:
-    if area.width * area.height > _MAX_PIXELS:
+def _encode_bmp(
+    frame: Frame,
+    area: Rect,
+    operation: _Operation,
+    processed: ProcessedImage | None = None,
+) -> bytes:
+    if processed is None:
+        pixels = frame.pixels
+        width, height, left, top = area.width, area.height, area.left, area.top
+        source_stride = frame.descriptor.stride_bytes
+    else:
+        pixels = processed.pixels
+        width, height, left, top = processed.width, processed.height, 0, 0
+        source_stride = processed.stride_bytes
+    if width * height > _MAX_PIXELS:
         raise CaptureError(ErrorCode.FRAME_MEMORY_LIMIT, "OCR image exceeds the pixel limit")
-    stride = (area.width * 3 + 3) & ~3
-    size = stride * area.height
+    stride = (width * 3 + 3) & ~3
+    size = stride * height
     dpi = round((frame.ref.dpi or 96) / 0.0254)
     header = pack("<2sIII", b"BM", 54 + size, 0, 54)
-    header += pack("<IiiHHIIiiII", 40, area.width, -area.height, 1, 24, 0, size, dpi, dpi, 0, 0)
+    header += pack("<IiiHHIIiiII", 40, width, -height, 1, 24, 0, size, dpi, dpi, 0, 0)
     output = bytearray(header) + bytearray(size)
-    for y in range(area.height):
+    for y in range(height):
         operation.check()
-        start = (area.top + y) * frame.descriptor.stride_bytes + area.left * 4
-        end = start + area.width * 4
+        start = (top + y) * source_stride + left * 4
+        end = start + width * 4
         target = 54 + y * stride
         for channel in range(3):
-            output[target + channel : target + area.width * 3 : 3] = frame.pixels[
-                start + channel : end : 4
-            ]
+            output[target + channel : target + width * 3 : 3] = pixels[start + channel : end : 4]
     return bytes(output)
 
 
@@ -273,7 +343,9 @@ def _decode(data: bytes) -> str:
         raise CaptureError(ErrorCode.TARGET_UNAVAILABLE, "OCR output is not valid UTF-8") from error
 
 
-def _parse_tsv(data: bytes, area: Rect, engine: str, operation: _Operation) -> OcrResult:
+def _parse_tsv(data: bytes, image: OcrImage, engine: str, operation: _Operation) -> OcrResult:
+    area = image.area
+    raster_width, raster_height = image.raster_size or (area.width, area.height)
     rows = iter(_decode(data).splitlines())
     if next(rows, None) != _TSV_HEADER:
         raise CaptureError(ErrorCode.TARGET_UNAVAILABLE, "Invalid OCR TSV header")
@@ -300,12 +372,16 @@ def _parse_tsv(data: bytes, area: Rect, engine: str, operation: _Operation) -> O
                 or y < 0
                 or width <= 0
                 or height <= 0
-                or x + width > area.width
-                or y + height > area.height
+                or x + width > raster_width
+                or y + height > raster_height
                 or (confidence != -1 and not 0 <= confidence <= 100)
             ):
                 raise ValueError("Invalid OCR word geometry or confidence")
-            bounds = Rect(area.left + x, area.top + y, width, height, area.space)
+            left = x * area.width // raster_width
+            top = y * area.height // raster_height
+            right = ((x + width) * area.width + raster_width - 1) // raster_width
+            bottom = ((y + height) * area.height + raster_height - 1) // raster_height
+            bounds = Rect(area.left + left, area.top + top, right - left, bottom - top, area.space)
             word = OcrSpan(text, bounds, None if confidence == -1 else confidence / 100)
             words.append(word)
             groups.setdefault(key, []).append(word)
