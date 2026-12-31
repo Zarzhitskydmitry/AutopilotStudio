@@ -1,9 +1,16 @@
 # AutoPilot Studio — прогресс разработки
 
-**Последнее обновление:** 31.12.2026
-**Текущий этап:** выполнена `RUN-03` этапа 0.4, следующая задача по плану — `GUI-01`. Версия разработки — `0.1.0-dev`.
+**Последнее обновление:** 01.01.2027
+**Текущий этап:** выполнена `GUI-01` этапа 0.5, следующая задача по плану — `PROJ-01`. Версия разработки — `0.1.0-dev`.
 **Репозиторий:** https://github.com/Zarzhitskydmitry/AutopilotStudio
-**Текущий статус ветки:** DOC-00 — DONE · 0.0.1. GIT-01, ARCH-01, SEC-00, QA-01, BENCH-00, WIN-01, WIN-02, INPUT-01, INPUT-02, CAP-01–CAP-04, VIS-01–VIS-02, OCR-01–OCR-02, RUN-01–RUN-03 и API-01 — DONE · 0.1.0-dev. Исполняемая версия приложения ещё не выпущена.
+**Текущий статус ветки:** DOC-00 — DONE · 0.0.1. GIT-01, ARCH-01, SEC-00, QA-01, BENCH-00, WIN-01, WIN-02, INPUT-01, INPUT-02, CAP-01–CAP-04, VIS-01–VIS-02, OCR-01–OCR-02, RUN-01–RUN-03, API-01 и GUI-01 — DONE · 0.1.0-dev. Исполняемая версия приложения ещё не выпущена.
+
+## 01.01.2027 — GUI-01 / DONE / 0.1.0-dev / gui-01-workspace
+
+- Добавлены `autopilot-gui` и `python -m autopilot_studio.gui`. Каркас использует PySide6 Essentials и Shiboken 6.12.1. Вкладки и панели можно закрывать, возвращать и переставлять. Расширенный режим добавляет отладчик, профилировщик и диагностику. Язык меняется между RU и EN без перезапуска. Qt хранит геометрию, отдельную раскладку каждого режима, язык, режим и порядок вкладок. Редактор показывает пример только для чтения. Подключение рабочих файлов и экземпляров относится к GUI-02.
+- На Windows 11 x64 и CPython 3.14.11 команда `python -B -m unittest discover -s tests -p test_gui_workspace.py -q` прошла пять тестов при `QT_QPA_PLATFORM=windows` на устройстве с коэффициентом 1,0 и повторно при коэффициенте 1,5, заданном через `QT_SCALE_FACTOR`. Проверены видимость и размер элементов RU/EN, режимы, закрытие и возврат панелей и вкладок, сохранение геометрии, сброс повреждённой раскладки и ошибка записи настроек. Системный масштаб Windows не менялся.
+- `python -B -W error::ResourceWarning -W error::SyntaxWarning -m coverage run -m unittest discover -s tests -q` при `PYTHONPATH=src`, `RUN01_LIVE=1` и `QT_QPA_PLATFORM=offscreen` дал 205 успешных тестов и 15 ожидаемых пропусков. Покрытие — 98,01%, `gui.py` — 97,93%, все 33 критических порога пройдены. XML и снимок окна сохранены локально в `artifacts/gui-01/`. Прошли Ruff, mypy, actionlint, `pip check` и сборка wheel. Проверены запуск GUI из установленного пакета в цикле событий Windows и импорт CLI без Qt. Windows 10 и GitHub Actions в этой задаче не запускались.
+- Применены frontend-ui-engineering, test-driven-development, ponytail и Graphify 0.9.138. Локальные `extract ./src --code-only --out artifacts/gui-01 --force` при `GRAPHIFY_BACKEND=none` и `cluster-only artifacts/gui-01 --no-label` обработали 38 файлов, 919 узлов и 3454 связи. Проверены связи `Workspace` с навигацией, переводом, вкладками и восстановлением раскладки. Граф исключён из Git. Ветка создана от `4a06176`, публикация ждёт одобрения. Следующая задача — `PROJ-01`.
 
 ## 31.12.2026 — объединение RUN-03 и BENCH-00 в main
 
