@@ -4,7 +4,7 @@ import math
 import sys
 from collections import OrderedDict
 from collections.abc import Callable, Iterator
-from contextlib import contextmanager
+from contextlib import ExitStack, contextmanager
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from enum import StrEnum
@@ -24,6 +24,7 @@ from .contracts import (
     FrameId,
     FrameRef,
     InstanceId,
+    OperationError,
     Rect,
     Window,
 )
@@ -33,14 +34,38 @@ _SCREEN = CoordinateSpace(CoordinateOrigin.SCREEN)
 _MIB = 1024 * 1024
 
 
-class CaptureError(WindowError):
-    """Capture or frame storage failure with an application error code."""
-
-
 class CaptureMethod(StrEnum):
+    AUTO = "auto"
     GDI = "gdi"
     DXGI = "dxgi"
     WGC = "wgc"
+
+
+_METHODS = (CaptureMethod.WGC, CaptureMethod.DXGI, CaptureMethod.GDI)
+_SWITCH_ERRORS = (ErrorCode.UNSUPPORTED, ErrorCode.DEVICE_LOST)
+
+
+@dataclass(frozen=True, slots=True)
+class CaptureAttempt:
+    method: str
+    error: OperationError | None = None
+
+
+@dataclass(frozen=True, slots=True)
+class CaptureCompatibility:
+    method: CaptureMethod
+    compatible: bool
+    reason: str | None = None
+
+
+class CaptureError(WindowError):
+    """Capture or frame storage failure with an application error code."""
+
+    def __init__(
+        self, code: ErrorCode, message: str, *, attempts: tuple[CaptureAttempt, ...] = ()
+    ) -> None:
+        super().__init__(code, message)
+        self.attempts = attempts
 
 
 class CaptureBackend(Protocol):
@@ -66,6 +91,7 @@ class _CachedFrame:
     owner: InstanceId
     frame: Frame
     expires: float
+    attempts: tuple[CaptureAttempt, ...]
     pins: int = 0
     revoked: bool = False
 
@@ -87,6 +113,7 @@ class CaptureService:
         backend: CaptureBackend | None = None,
         *,
         method: CaptureMethod | None = None,
+        allowed_methods: tuple[CaptureMethod, ...] | None = None,
         total_bytes: int = 256 * _MIB,
         owner_bytes: int = 64 * _MIB,
         ttl: float = 10,
@@ -98,25 +125,21 @@ class CaptureService:
             raise ValueError("Expected finite positive FPS")
         if backend is not None and method is not None:
             raise ValueError("Specify a capture method or a backend")
+        self._automatic = method == CaptureMethod.AUTO
+        if allowed_methods is not None and (
+            not self._automatic or not allowed_methods or set(allowed_methods).difference(_METHODS)
+        ):
+            raise ValueError("AUTO requires a nonempty allowlist of native methods when specified")
+        self._allowed = frozenset(_METHODS if allowed_methods is None else allowed_methods)
         if backend is None:
-            if sys.platform != "win32":
-                raise CaptureError(ErrorCode.UNSUPPORTED, "Desktop capture requires Windows")
-            if method == CaptureMethod.DXGI:
-                from ._dxgi_win32 import DXGICapture
-
-                backend = DXGICapture()
-            elif method == CaptureMethod.WGC:
-                from ._wgc_win32 import WindowsGraphicsCapture
-
-                backend = WindowsGraphicsCapture()
-            elif method in (None, CaptureMethod.GDI):
-                from ._capture_win32 import GDICapture
-
-                backend = GDICapture()
-            else:
-                raise CaptureError(ErrorCode.UNSUPPORTED, "Unknown capture method")
+            backend = _create_backend(
+                CaptureMethod.GDI if self._automatic or method is None else method
+            )
         self._windows = windows
         self._backend = backend
+        self._backends: dict[CaptureMethod, CaptureBackend] = (
+            {CaptureMethod.GDI: backend} if self._automatic else {}
+        )
         self._total_limit = total_bytes
         self._owner_limit = owner_bytes
         self._ttl = ttl
@@ -154,6 +177,23 @@ class CaptureService:
     def monitors(self) -> tuple[Rect, ...]:
         return self._backend.monitors()
 
+    def compatibility(
+        self,
+        *,
+        window: Window | None = None,
+        area: Rect | None = None,
+        monitor: Rect | None = None,
+        client_only: bool = False,
+    ) -> tuple[CaptureCompatibility, ...]:
+        """Check source geometry and selection policy without opening capture sessions."""
+        target = self._target(window, area, monitor, client_only)
+        return self._compatibility(target, self.monitors() if window is None else ())
+
+    def attempts(self, owner: InstanceId, ref: FrameRef) -> tuple[CaptureAttempt, ...]:
+        """Return the chosen method and any earlier failure for this cached frame."""
+        with self._condition:
+            return self._entry(owner, ref).attempts
+
     def capture(
         self,
         owner: InstanceId,
@@ -187,62 +227,89 @@ class CaptureService:
                 check()
                 cancel.wait(min(remaining, 0.02, max(0, deadline - monotonic())))
             check()
+            attempts: list[CaptureAttempt] = []
             try:
                 target = self._target(window, area, monitor, client_only)
                 bounds = target.bounds
                 details = target.window_details
                 stride = bounds.width * 4
                 size = stride * bounds.height
-                check()
-                if window is not None:
-                    self._backend.verify_window(window.handle, bounds)
-                with self._reservation(owner, size):
+                layout = self.monitors() if self._automatic and window is None else None
+                methods: list[CaptureMethod | None] = [None]
+                if self._automatic:
+                    compatibility = self._compatibility(target, layout or ())
+                    methods = [entry.method for entry in compatibility if entry.compatible]
+                    if not methods:
+                        reason = " | ".join(
+                            f"{entry.method}: {entry.reason}" for entry in compatibility
+                        )
+                        raise CaptureError(ErrorCode.UNSUPPORTED, reason)
+                for index, method in enumerate(methods):
                     check()
-                    self._next_capture = monotonic() + self._interval
-                    if window is not None and isinstance(self._backend, _WindowCaptureBackend):
-                        pixels = self._backend.grab_window(
-                            window.handle, bounds, check=check, deadline=deadline
+                    if layout is not None:
+                        self._verify_desktop(target, monitor, layout)
+                    name = str(method) if method is not None else self._backend.name
+                    try:
+                        backend = self._get_backend(method)
+                        if window is not None:
+                            backend.verify_window(window.handle, bounds)
+                        with self._reservation(owner, size):
+                            check()
+                            self._next_capture = monotonic() + self._interval
+                            if window is not None and isinstance(backend, _WindowCaptureBackend):
+                                pixels = backend.grab_window(
+                                    window.handle, bounds, check=check, deadline=deadline
+                                )
+                            else:
+                                pixels = backend.grab(bounds, check=check, deadline=deadline)
+                            captured_at = datetime.now(timezone.utc)
+                            captured = monotonic()
+                            check()
+                            if window is not None and details is not None:
+                                self._verify_target(window, target, details, client_only, backend)
+                            else:
+                                self._verify_desktop(target, monitor, layout)
+                            if len(pixels) != size:
+                                raise CaptureError(
+                                    ErrorCode.TARGET_UNAVAILABLE, "Incomplete capture pixel buffer"
+                                )
+                            ref = FrameRef(
+                                FrameId(uuid4()),
+                                captured_at,
+                                f"{backend.name}:{target.source}",
+                                bounds,
+                                window.window_id if window is not None else None,
+                                details.window.dpi if details is not None else None,
+                            )
+                            frame = Frame(
+                                ref,
+                                FrameDescriptor(
+                                    ref.frame_id, bounds.width, bounds.height, stride, size
+                                ),
+                                pixels,
+                            )
+                            with self._condition:
+                                check()
+                                self._frames[ref.frame_id] = _CachedFrame(
+                                    owner,
+                                    frame,
+                                    captured + self._ttl,
+                                    (*attempts, CaptureAttempt(name)),
+                                )
+                                self._reserved = 0
+                                self._condition.notify_all()
+                            return ref
+                    except WindowError as error:
+                        attempts.append(
+                            CaptureAttempt(name, OperationError(error.code, str(error)))
                         )
-                    else:
-                        pixels = self._backend.grab(bounds, check=check, deadline=deadline)
-                    captured_at = datetime.now(timezone.utc)
-                    captured = monotonic()
-                    check()
-                    if window is not None and details is not None:
-                        self._verify_target(window, target, details, client_only)
-                    elif self._backend.desktop() != target.source_bounds or (
-                        monitor is not None and monitor not in self.monitors()
-                    ):
-                        raise CaptureError(ErrorCode.TARGET_UNAVAILABLE, "Desktop geometry changed")
-                    if len(pixels) != size:
-                        raise CaptureError(
-                            ErrorCode.TARGET_UNAVAILABLE, "Incomplete capture pixel buffer"
-                        )
-                    ref = FrameRef(
-                        FrameId(uuid4()),
-                        captured_at,
-                        f"{self._backend.name}:{target.source}",
-                        bounds,
-                        window.window_id if window is not None else None,
-                        details.window.dpi if details is not None else None,
-                    )
-                    frame = Frame(
-                        ref,
-                        FrameDescriptor(ref.frame_id, bounds.width, bounds.height, stride, size),
-                        pixels,
-                    )
-                    with self._condition:
-                        check()
-                        self._frames[ref.frame_id] = _CachedFrame(
-                            owner, frame, captured + self._ttl
-                        )
-                        self._reserved = 0
-                        self._condition.notify_all()
-                    return ref
+                        if error.code not in _SWITCH_ERRORS or index + 1 == len(methods):
+                            raise
+                raise AssertionError("Capture requires at least one backend")
             except WindowError as error:
-                if isinstance(error, CaptureError):
+                if isinstance(error, CaptureError) and not attempts:
                     raise
-                raise CaptureError(error.code, str(error)) from error
+                raise CaptureError(error.code, str(error), attempts=tuple(attempts)) from error
         finally:
             self._capture_lock.release()
 
@@ -328,8 +395,36 @@ class CaptureService:
         # A native copy may still be returning after cancellation.
         with self._capture_lock:
             if not self._backend_closed:
-                self._backend.close()
                 self._backend_closed = True
+                with ExitStack() as cleanup:
+                    for backend in self._backends.values() if self._automatic else (self._backend,):
+                        cleanup.callback(backend.close)
+
+    def _get_backend(self, method: CaptureMethod | None) -> CaptureBackend:
+        if method is None:
+            return self._backend
+        if method not in self._backends:
+            self._backends[method] = _create_backend(method)
+        return self._backends[method]
+
+    def _compatibility(
+        self, target: _Target, monitors: tuple[Rect, ...]
+    ) -> tuple[CaptureCompatibility, ...]:
+        window = target.window_details is not None
+        single_monitor = any(_contains(monitor, target.bounds) for monitor in monitors)
+        entries = []
+        for method in _METHODS:
+            reason = None
+            if self._automatic and method not in self._allowed:
+                reason = "Method excluded by allowed_methods"
+            elif window and method == CaptureMethod.DXGI:
+                reason = "DXGI does not capture an individual window"
+            elif not window and not single_monitor and method != CaptureMethod.GDI:
+                reason = "Capture area must fit in one monitor"
+            elif self._automatic and method == CaptureMethod.GDI and (window or single_monitor):
+                reason = "GDI requires explicit selection for an individual window or monitor"
+            entries.append(CaptureCompatibility(method, reason is None, reason))
+        return tuple(entries)
 
     def _target(
         self, window: Window | None, area: Rect | None, monitor: Rect | None, client_only: bool
@@ -361,7 +456,12 @@ class CaptureService:
         return self._backend.window_bounds(window.handle)
 
     def _verify_target(
-        self, window: Window, target: _Target, before: WindowDetails, client_only: bool
+        self,
+        window: Window,
+        target: _Target,
+        before: WindowDetails,
+        client_only: bool,
+        backend: CaptureBackend,
     ) -> None:
         after = self._windows.inspect(window)
         current = self._visible_bounds(window, after, client_only)
@@ -371,7 +471,19 @@ class CaptureService:
             after.client_screen_bounds,
         ) or current != target.source_bounds:
             raise CaptureError(ErrorCode.TARGET_UNAVAILABLE, "Window geometry or DPI changed")
-        self._backend.verify_window(window.handle, target.bounds)
+        backend.verify_window(window.handle, target.bounds)
+
+    def _verify_desktop(
+        self, target: _Target, monitor: Rect | None, layout: tuple[Rect, ...] | None
+    ) -> None:
+        if self._backend.desktop() != target.source_bounds:
+            raise CaptureError(ErrorCode.TARGET_UNAVAILABLE, "Desktop geometry changed")
+        if layout is not None or monitor is not None:
+            current = self.monitors()
+            if (layout is not None and current != layout) or (
+                monitor is not None and monitor not in current
+            ):
+                raise CaptureError(ErrorCode.TARGET_UNAVAILABLE, "Monitor layout changed")
 
     def _check_owner(self, owner: InstanceId) -> None:
         if self._closed or owner in self._stopped:
@@ -446,6 +558,24 @@ class CaptureService:
                     else min(TIMEOUT_MAX, max(0, next_expiry - monotonic()))
                 )
                 self._condition.wait(timeout)
+
+
+def _create_backend(method: CaptureMethod) -> CaptureBackend:
+    if sys.platform != "win32":
+        raise CaptureError(ErrorCode.UNSUPPORTED, "Desktop capture requires Windows")
+    if method == CaptureMethod.DXGI:
+        from ._dxgi_win32 import DXGICapture
+
+        return DXGICapture()
+    if method == CaptureMethod.WGC:
+        from ._wgc_win32 import WindowsGraphicsCapture
+
+        return WindowsGraphicsCapture()
+    if method == CaptureMethod.GDI:
+        from ._capture_win32 import GDICapture
+
+        return GDICapture()
+    raise CaptureError(ErrorCode.UNSUPPORTED, "Unknown capture method")
 
 
 def _contains(outer: Rect, inner: Rect) -> bool:
