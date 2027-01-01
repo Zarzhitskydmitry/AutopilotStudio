@@ -32,11 +32,13 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
+from ._gui_diagnostics import DiagnosticViews
 from ._gui_editor import PythonEditor
 from ._gui_runtime import RunPanel
 from ._project_environment import ProjectEnvironment
 from ._project_files import LOCK, MANIFEST, read_bytes, write_bytes
 from .contracts import RunError
+from .ipc import JsonObject, JsonValue
 from .projects import AutosaveBuffer, Project, ProjectError, Source
 
 _AREA = Qt.DockWidgetArea
@@ -176,6 +178,23 @@ _TEXT = {
     "state_stopping": ("Останавливается", "Stopping"),
     "state_stopped": ("Остановлен", "Stopped"),
     "state_failed": ("Ошибка", "Failed"),
+    "debug_start": ("Запустить с отладчиком", "Debug run"),
+    "profile_start": ("Запустить профилирование", "Profile run"),
+    "breakpoint": ("Точка останова", "Toggle breakpoint"),
+    "continue": ("Продолжить", "Continue"),
+    "into": ("Шаг внутрь", "Step into"),
+    "over": ("Шаг через", "Step over"),
+    "out": ("Шаг наружу", "Step out"),
+    "frame_name": ("Кадр / переменная", "Frame / variable"),
+    "frame_value": ("Строка / значение", "Line / value"),
+    "debug_paused": ("Остановлено в отладчике", "Paused in debugger"),
+    "debug_running": ("Сеанс отладки", "Debug session"),
+    "debug_failure": ("Стек ошибки", "Exception stack"),
+    "function": ("Функция", "Function"),
+    "line": ("Строка", "Line"),
+    "calls": ("Вызовы", "Calls"),
+    "self_ms": ("Своё время, мс", "Self time, ms"),
+    "total_ms": ("Общее время, мс", "Total time, ms"),
 }
 _USER = Qt.ItemDataRole.UserRole
 
@@ -213,6 +232,13 @@ class Workspace(QMainWindow):
         self.open_documents: dict[PythonEditor, _Document] = {}
         self.standalone_id = str(uuid4())
         self.runtime = RunPanel(self._text, namespace)
+        self.diagnostic_views = DiagnosticViews(self.runtime, self._text)
+        self.diagnostic_views.actions["debug_start"].clicked.connect(
+            lambda: self.launch(mode="debug")
+        )
+        self.diagnostic_views.actions["profile_start"].clicked.connect(
+            lambda: self.launch(mode="profile")
+        )
         self.runtime.buttons["launch"].clicked.connect(self.launch)
         self.runtime.buttons["emergency"].clicked.connect(
             partial(self.runtime.submit, "emergency-stop", {})
@@ -281,6 +307,9 @@ class Workspace(QMainWindow):
             elif key == "journal":
                 self.dock_labels[key].hide()
                 layout.addWidget(self.runtime.journal_panel)
+            elif key in ("debugger", "profiler"):
+                self.dock_labels[key].hide()
+                layout.addWidget(getattr(self.diagnostic_views, key))
             else:
                 layout.addStretch()
             dock.setWidget(content)
@@ -331,6 +360,8 @@ class Workspace(QMainWindow):
         self.project_actions["open_script"].setShortcut(QKeySequence.StandardKey.Open)
         self.project_actions["save_file"].setShortcut(QKeySequence.StandardKey.Save)
         self.file_menu.addSeparator()
+        self.breakpoint_action = self.file_menu.addAction("", self._toggle_breakpoint)
+        self.breakpoint_action.setShortcut(QKeySequence("F9"))
         self.exit_action = self.file_menu.addAction("", self.close)
         self.exit_action.setShortcut(QKeySequence.StandardKey.Quit)
         self.view_menu = self.menuBar().addMenu("")
@@ -389,6 +420,8 @@ class Workspace(QMainWindow):
         self.find_field.setAccessibleName(self._text("find"))
         self.find_button.setText(self._text("find_next"))
         self.runtime.translate()
+        self.diagnostic_views.translate()
+        self.breakpoint_action.setText(self._text("breakpoint"))
         self.empty_label.setText(self._text("no_tabs"))
         self.empty_button.setText(self._text("open_editor"))
         self.mode_label.setText(self._text("mode"))
@@ -444,6 +477,11 @@ class Workspace(QMainWindow):
             self.open_page("editor")
             self.find_field.setFocus()
             self.find_field.selectAll()
+
+    def _toggle_breakpoint(self) -> None:
+        editor = self.documents.currentWidget()
+        if isinstance(editor, PythonEditor):
+            editor.toggle_breakpoint()
 
     def find_next(self) -> None:
         editor = self.documents.currentWidget()
@@ -767,7 +805,26 @@ class Workspace(QMainWindow):
         del self.open_documents[editor]
         editor.deleteLater()
 
-    def launch(self) -> None:
+    def _diagnostic_launch(self, mode: str, entry: Path) -> JsonObject:
+        if mode == "run":
+            return {}
+        self.set_mode("advanced")
+        dock = self.docks["debugger" if mode == "debug" else "profiler"]
+        dock.show()
+        dock.raise_()
+        lines: list[JsonValue] = list(
+            next(
+                (
+                    editor.breakpoint_lines()
+                    for editor, doc in self.open_documents.items()
+                    if mode == "debug" and doc.path == entry
+                ),
+                [],
+            )
+        )
+        return {"diagnostic": mode, "breakpoints": lines}
+
+    def launch(self, *, mode: str = "run") -> None:
         editor = self.documents.currentWidget()
         active = self.open_documents[editor] if isinstance(editor, PythonEditor) else None
         project = active.project if active is not None else self.project
@@ -786,7 +843,8 @@ class Workspace(QMainWindow):
                             "script": str(active.path),
                             "project_id": self.standalone_id,
                             "trusted": True,
-                            "capture_output": True,
+                            "capture_output": mode == "run",
+                            **self._diagnostic_launch(mode, active.path),
                         },
                         active.path.name,
                     )
@@ -831,7 +889,8 @@ class Workspace(QMainWindow):
                 "root": str(project.root),
                 "profile": profile_name,
                 "trusted": True,
-                "capture_output": not profile.secret_refs,
+                "capture_output": mode == "run" and not profile.secret_refs,
+                **self._diagnostic_launch(mode, entry),
             },
             entry.name,
             prepare,

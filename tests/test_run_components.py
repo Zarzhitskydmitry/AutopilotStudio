@@ -121,6 +121,18 @@ class WorkerProtocolTests(unittest.TestCase):
             (ipc.HelloResult(ipc.VERSION), begin, worker._StopScript(), 0),
             (ipc.HelloResult(ipc.VERSION), begin, SystemExit(4), 1),
             (ipc.HelloResult(ipc.VERSION), begin, RuntimeError("private"), 1),
+            (
+                ipc.HelloResult(ipc.VERSION),
+                ipc.Request(uuid4(), "begin", {**begin.arguments, "diagnostic": "debug"}),
+                RuntimeError("private"),
+                1,
+            ),
+            (
+                ipc.HelloResult(ipc.VERSION),
+                ipc.Request(uuid4(), "begin", {**begin.arguments, "diagnostic": "profile"}),
+                None,
+                0,
+            ),
         )
         for hello, command, failure, expected in scenarios:
             with self.subTest(command=command.name, failure=type(failure).__name__):

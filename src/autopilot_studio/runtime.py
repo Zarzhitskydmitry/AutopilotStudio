@@ -18,6 +18,7 @@ from uuid import UUID, uuid4
 
 from . import ipc
 from ._desktop_broker import DesktopBroker, DesktopGrant, DesktopOwner
+from ._diagnostics import STEPS, diagnostic_options
 from ._project_state import Grants, ProjectState
 from .contracts import (
     ErrorCode,
@@ -53,6 +54,8 @@ class RunSpec:
     interpreter: Path | None = None
     working_directory: Path | None = None
     environment: tuple[tuple[str, str], ...] | None = field(default=None, repr=False)
+    diagnostic: str = "run"
+    breakpoints: tuple[int, ...] = ()
 
 
 @dataclass(frozen=True, slots=True)
@@ -73,6 +76,7 @@ class RunInfo:
     cleanup_confirmed: bool
     error: OperationError | None = None
     script: Path | None = None
+    diagnostic_data: ipc.JsonObject | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -104,6 +108,8 @@ class _Run:
     desktop: DesktopOwner | None = None
     desktop_request: UUID | None = None
     emergency: bool = False
+    debug_request: UUID | None = None
+    diagnostic_data: ipc.JsonObject = field(default_factory=dict)
 
 
 def checkpoint() -> None:
@@ -194,6 +200,9 @@ class RunManager:
             or sum(len(value) for value in spec.args) > 1024
         ):
             raise RunError(ErrorCode.INVALID_REQUEST, "Invalid script arguments")
+        mode, lines = diagnostic_options(spec.diagnostic, list(spec.breakpoints))
+        if mode != "run":
+            spec = replace(spec, capture_output=False, breakpoints=lines)
         if spec.run_timeout is not None:
             _timeout(spec.run_timeout)
         try:
@@ -307,9 +316,22 @@ class RunManager:
             self._control(run, "pause", operation)
             return operation
 
-    def resume(self, instance: InstanceId) -> OperationId:
+    def resume(self, instance: InstanceId, *, step: str = "continue") -> OperationId:
         with self._condition:
             run = self._lookup(instance)
+            if step not in STEPS or (step != "continue" and run.debug_request is None):
+                raise RunError(ErrorCode.INVALID_REQUEST, "Step requires a debugger stop")
+            if run.debug_request is not None:
+                operation = self._accept(instance)
+                self._send_command(run, ipc.Success(run.debug_request, {"step": step}))
+                run.debug_request = None
+                run.diagnostic_data = {}
+                if run.status.state != InstanceState.STOPPING:
+                    self._state(run, InstanceState.RUNNING)
+                    self._finish(operation)
+                else:
+                    self._finish(operation, run.failure)
+                return operation
             if run.status.state not in (InstanceState.PAUSED, InstanceState.PAUSING) or (
                 run.control is not None and run.control[0] == "resume"
             ):
@@ -394,11 +416,21 @@ class RunManager:
                 run.cleanup,
                 run.failure,
                 run.spec.script,
+                self.diagnostics(instance) if run.spec.diagnostic != "run" else None,
             )
 
     def journal(self, instance: InstanceId) -> tuple[JournalEntry, ...]:
         with self._condition:
             return tuple(self._lookup(instance).log)
+
+    def diagnostics(self, instance: InstanceId) -> ipc.JsonObject:
+        with self._condition:
+            run = self._lookup(instance)
+            return {
+                **run.diagnostic_data,
+                "mode": run.spec.diagnostic,
+                "waiting": run.debug_request is not None,
+            }
 
     def operation(self, operation: OperationId) -> OperationStatus:
         with self._condition:
@@ -519,6 +551,9 @@ class RunManager:
 
     def _begin_stop(self, run: _Run, force: bool, *, notify: bool = True) -> None:
         run.forced |= force
+        if run.debug_request is not None:
+            run.debug_request = None
+            run.diagnostic_data = {}
         if run.status.state != InstanceState.STOPPING:
             starting = run.status.state == InstanceState.STARTING
             self._state(run, InstanceState.STOPPING)
@@ -557,6 +592,9 @@ class RunManager:
             }
             if run.spec.working_directory is not None:
                 arguments["cwd"] = str(run.spec.working_directory)
+            if run.spec.diagnostic != "run":
+                arguments["diagnostic"] = run.spec.diagnostic
+                arguments["breakpoints"] = list(run.spec.breakpoints)
             self._send_command(
                 run,
                 ipc.Request(uuid4(), "begin", arguments),
@@ -601,6 +639,18 @@ class RunManager:
                 self._send_command(
                     run, ipc.Failure(accepted.request_id, OperationError(denied.code, str(denied)))
                 )
+        elif accepted.name == "debug.hit" and run.spec.diagnostic == "debug":
+            if run.status.state == InstanceState.RUNNING:
+                run.debug_request = accepted.request_id
+                run.diagnostic_data = accepted.arguments
+                self._state(run, InstanceState.PAUSED)
+            elif run.status.state != InstanceState.STOPPING:
+                self._send_command(run, ipc.Success(accepted.request_id, {"step": "continue"}))
+        elif (accepted.name, run.spec.diagnostic) in (
+            ("debug.failure", "debug"),
+            ("profile.report", "profile"),
+        ):
+            run.diagnostic_data = accepted.arguments
         elif accepted.name == "finished":
             error = accepted.arguments.get("exception")
             if not isinstance(error, str):
@@ -783,6 +833,9 @@ class RunManager:
     ) -> None:
         with self._condition:
             run.cleanup = confirmed
+            if run.debug_request is not None:
+                run.debug_request = None
+                run.diagnostic_data = {}
             run.finished = monotonic()
             run.exit_code = process.poll() if process is not None else None
             if not confirmed:

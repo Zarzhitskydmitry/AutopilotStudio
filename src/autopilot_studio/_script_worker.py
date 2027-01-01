@@ -1,5 +1,6 @@
 """Bootstrap a single script after the dispatcher grants permission to run it."""
 
+import cProfile
 import os
 import runpy
 import site
@@ -10,6 +11,7 @@ from typing import BinaryIO
 from uuid import UUID, uuid4
 
 from . import ipc
+from ._diagnostics import ScriptDebugger, diagnostic_options, profile_report
 from .contracts import ErrorCode, RunError
 
 _condition = Condition()
@@ -135,8 +137,13 @@ def main() -> int:
     ):
         return 2
     script = Path(name)
+    mode, lines = diagnostic_options(
+        message.arguments.get("diagnostic", "run"), message.arguments.get("breakpoints", [])
+    )
     Thread(target=_control, args=(reader,), daemon=True, name="script-control").start()
     exception = ""
+    debugger = None
+    profiler = None
     try:
         checkpoint()
         # The bootstrap interpreter uses -S so site startup runs only after authorization.
@@ -144,7 +151,22 @@ def main() -> int:
         os.chdir(cwd if cwd is not None else script.parent)
         sys.path.insert(0, str(script.parent))
         sys.argv = [str(script), *(arg for arg in argv if isinstance(arg, str))]
-        runpy.run_path(str(script), run_name="__main__")
+
+        def execute() -> object:
+            return runpy.run_path(str(script), run_name="__main__")
+
+        if mode == "debug":
+
+            def pause(snapshot: ipc.JsonObject) -> ipc.JsonObject:
+                return request("debug.hit", snapshot)
+
+            debugger = ScriptDebugger(str(script), lines, os.environ.values(), pause)
+            debugger.run(execute)
+        elif mode == "profile":
+            profiler = cProfile.Profile()
+            profiler.runcall(execute)
+        else:
+            execute()
         checkpoint()
     except _StopScript:
         pass
@@ -152,8 +174,18 @@ def main() -> int:
         if error.code not in (0, None):
             exception = "SystemExit"
     except BaseException as error:
-        exception = type(error).__name__
+        exception = type(error).__name__ if mode == "run" else "ScriptError"
+        if debugger is not None:
+            _send(ipc.Request(uuid4(), "debug.failure", debugger.failure(error.__traceback__)))
     try:
+        if profiler is not None:
+            _send(
+                ipc.Request(
+                    uuid4(),
+                    "profile.report",
+                    profile_report(profiler, str(script), os.environ.values()),
+                )
+            )
         _send(ipc.Request(uuid4(), "finished", {"exception": exception}))
     except OSError:
         return 2

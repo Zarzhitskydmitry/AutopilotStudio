@@ -97,6 +97,76 @@ class ProjectWorkspaceTests(unittest.TestCase):
         self.assertEqual(locked.call_count, 3)
         self.assertEqual(project.read("main.py").text, "print('saved')\n")
 
+    @unittest.skipUnless(
+        os.name == "nt" and os.getenv("RUN01_LIVE") == "1", "requires live Windows runtime"
+    )
+    def test_debug_and_profile_use_independent_windows_instances(self):
+        window, path = self.window, self.root / "diagnostic.py"
+        marker = "fixture-" + uuid4().hex
+        path.write_text(
+            "def calculate():\n"
+            f"    API_TOKEN = {marker!r}\n"
+            "    count = 4\n"
+            "    return count + 1\n"
+            "result = calculate()\n"
+            "print(result)\n"
+            f"raise RuntimeError({marker!r})\n",
+            encoding="utf-8",
+        )
+        window.open_file(path)
+        window.set_mode("advanced")
+        runtime = window.runtime
+        self.addCleanup(self.stop_test_runs, runtime.namespace)
+        editor = window.documents.currentWidget()
+        cursor = editor.textCursor()
+        cursor.setPosition(editor.document().findBlockByNumber(4).position())
+        editor.setTextCursor(cursor)
+        window.breakpoint_action.trigger()
+        self.assertEqual(editor.breakpoint_lines(), [5])
+        views = window.diagnostic_views
+
+        def line(number, instance=None):
+            return (instance is None or runtime.selected_id() == instance) and (
+                views.snapshot.get("waiting")
+                and views.stack.topLevelItemCount()
+                and views.stack.topLevelItem(0).text(1) == str(number)
+            )
+
+        with patch(
+            "autopilot_studio.gui.QMessageBox.question", return_value=QMessageBox.StandardButton.Yes
+        ):
+            views.actions["debug_start"].click()
+            self.wait(lambda: line(5), 12000)
+            debug_id = runtime.selected_id()
+            views.actions["profile_start"].click()
+            self.wait(lambda: views.timings.topLevelItemCount() > 0, 12000)
+        profile_id = runtime.selected_id()
+        self.assertNotEqual(profile_id, debug_id)
+        self.assertEqual(runtime.states[debug_id], "paused")
+        self.assertTrue(
+            any(
+                views.timings.topLevelItem(i).text(0) == "calculate"
+                for i in range(views.timings.topLevelItemCount())
+            )
+        )
+        self.assertNotIn(marker, runtime.journal.toPlainText())
+        runtime.select_instance(debug_id)
+        self.wait(lambda: line(5, debug_id))
+        views.actions["into"].click()
+        self.wait(lambda: line(2, debug_id))
+        self.assertEqual(views.stack.topLevelItemCount(), 2)
+        views.actions["over"].click()
+        self.wait(lambda: line(3, debug_id))
+        self.assertIn("•••", str(views.snapshot))
+        self.assertNotIn(marker, str(views.snapshot))
+        views.actions["out"].click()
+        self.wait(lambda: line(6, debug_id))
+        views.actions["continue"].click()
+        self.wait(lambda: runtime.states.get(debug_id) == "failed")
+        self.wait(lambda: views.snapshot.get("frames") and not views.snapshot.get("waiting"))
+        self.assertNotIn(marker, runtime.journal.toPlainText())
+        self.assertNotIn(marker, str(views.snapshot))
+
     def test_create_edit_complete_diagnose_find_and_save(self):
         window = self.window
         with patch(

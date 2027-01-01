@@ -92,6 +92,7 @@ def _command(
 
 class RunPanel(QWidget):
     delivered = Signal(str, str, object)
+    diagnostic_changed = Signal(object)
 
     def __init__(self, text: Callable[[str], str], namespace: str) -> None:
         super().__init__()
@@ -213,6 +214,7 @@ class RunPanel(QWidget):
 
     def _details(self) -> None:
         info = self._selected_info
+        self.diagnostic_changed.emit(info.get("diagnostics", {}))
         if not info:
             self.details.setText(self.text("no_run_selected"))
             return

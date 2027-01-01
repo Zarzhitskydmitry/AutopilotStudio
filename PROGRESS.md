@@ -1,9 +1,16 @@
 # AutoPilot Studio — прогресс разработки
 
 **Последнее обновление:** 01.01.2027
-**Текущий этап:** выполнена `GUI-02` этапа 0.5. Следующая задача — `GUI-03`. Версия разработки — `0.1.0-dev`.
+**Текущий этап:** выполнена `GUI-03` этапа 0.5. Следующая задача — `GUI-04`. Версия разработки — `0.1.0-dev`.
 **Репозиторий:** https://github.com/Zarzhitskydmitry/AutopilotStudio
-**Текущий статус ветки:** DOC-00 — DONE · 0.0.1. GIT-01, ARCH-01, SEC-00, QA-01, BENCH-00, WIN-01, WIN-02, INPUT-01, INPUT-02, CAP-01–CAP-04, VIS-01–VIS-02, OCR-01–OCR-02, RUN-01–RUN-03, API-01, GUI-01–GUI-02 и PROJ-01–PROJ-02 — DONE · 0.1.0-dev. Исполняемая версия приложения ещё не выпущена.
+**Текущий статус ветки:** DOC-00 — DONE · 0.0.1. GIT-01, ARCH-01, SEC-00, QA-01, BENCH-00, WIN-01, WIN-02, INPUT-01, INPUT-02, CAP-01–CAP-04, VIS-01–VIS-02, OCR-01–OCR-02, RUN-01–RUN-03, API-01, GUI-01–GUI-03 и PROJ-01–PROJ-02 — DONE · 0.1.0-dev. Исполняемая версия приложения ещё не выпущена.
+
+## 01.01.2027 — GUI-03 / DONE / 0.1.0-dev / gui-03-debug-profile
+
+- Добавлены точки останова через F9 и поле номеров строк, шаг внутрь, через и наружу, продолжение и стек ошибки. Отладчик работает в главном потоке стартового файла. Список точек передаётся при запуске. Снимки переменных формируются в рабочем процессе. Скрываются чувствительные значения, строки и пользовательские объекты. Захват вывода на диагностических запусках отключён. `cProfile` формирует по экземпляру отчёт функций стартового файла с числом вызовов, собственным и суммарным временем.
+- При `QT_QPA_PLATFORM=windows` и `RUN01_LIVE=1` команда `python -B -W error::ResourceWarning -m unittest discover -s tests -p test_gui_project.py -k debug_and_profile -q` прошла при `QT_SCALE_FACTOR=1` и `1.5`. Пока один процесс ждал на точке останова, второй завершился с отчётом профилировщика. Проверены шаги, стек, сокрытие тестового секрета и отсутствие секрета в журнале обоих экземпляров.
+- На Windows 11 x64 (10.0.26300, CPython 3.14.11, PySide6 6.12.1) команда `python -B -W error::ResourceWarning -W error::SyntaxWarning -m coverage run -m unittest discover -s tests -q` при `PYTHONPATH=src`, `RUN01_LIVE=1` и `QT_QPA_PLATFORM=offscreen` дала 241 успешный тест и 15 ожидаемых пропусков. Покрытие — 97,27%. Пройден 41 критический порог. `_diagnostics.py` — 100%, `_gui_diagnostics.py` — 98,75%, `runtime.py` — 95,37%. XML сохранён в `artifacts/gui-03/coverage.xml`. Прошли Ruff, mypy, actionlint, импорт каркаса и `pip check`. Собран wheel и проверен импорт установленного GUI. Windows 10 и GitHub Actions не запускались.
+- Применены frontend-ui-engineering, test-driven-development, ponytail и Graphify 0.9.138. Локальные команды `extract ./src --code-only --out artifacts/gui-03 --force` при `GRAPHIFY_BACKEND=none` и `cluster-only artifacts/gui-03 --no-label` обработали 48 файлов, 1184 узла и 4477 связей. Проверены связи панелей диагностики с менеджером запусков и рабочей точки входа с отладчиком. Ветка продолжает локальный `f7ab99b`. При сверке GitHub `main` указывала на `4a06176`. Публикация ожидает одобрения владельца.
 
 ## 01.01.2027 — GUI-02 / DONE / 0.1.0-dev / gui-02-editor-runtime
 

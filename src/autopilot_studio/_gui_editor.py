@@ -7,15 +7,17 @@ import tokenize
 import warnings
 from collections.abc import Callable
 
-from PySide6.QtCore import QRect, QSignalBlocker, QStringListModel, Qt, QTimer
+from PySide6.QtCore import QPoint, QRect, QSignalBlocker, QStringListModel, Qt, QTimer
 from PySide6.QtGui import (
     QColor,
     QFontDatabase,
     QKeyEvent,
+    QMouseEvent,
     QPainter,
     QPaintEvent,
     QResizeEvent,
     QSyntaxHighlighter,
+    QTextBlockUserData,
     QTextCharFormat,
     QTextCursor,
     QTextDocument,
@@ -57,10 +59,21 @@ class PythonHighlight(QSyntaxHighlighter):
             self.setFormat(start, length, self.color(kind))
 
 
+class _Breakpoint(QTextBlockUserData):
+    enabled = True
+
+
 class _LineNumbers(QWidget):
     def __init__(self, editor: PythonEditor) -> None:
         super().__init__(editor)
         self.editor = editor
+
+    def mousePressEvent(self, event: QMouseEvent) -> None:
+        if event.button() == Qt.MouseButton.LeftButton:
+            cursor = self.editor.cursorForPosition(QPoint(0, round(event.position().y())))
+            self.editor.toggle_breakpoint(cursor)
+        else:
+            super().mousePressEvent(event)
 
     def paintEvent(self, event: QPaintEvent) -> None:
         editor = self.editor
@@ -76,6 +89,12 @@ class _LineNumbers(QWidget):
             if top > event.rect().bottom():
                 break
             if block.isVisible() and top + height >= event.rect().top():
+                marker = block.userData()
+                if isinstance(marker, _Breakpoint) and marker.enabled:
+                    painter.setBrush(editor._color("error"))
+                    painter.setPen(Qt.PenStyle.NoPen)
+                    painter.drawEllipse(4, top + (height - 8) // 2, 8, 8)
+                    painter.setPen(editor.palette().text().color())
                 painter.drawText(
                     0,
                     top,
@@ -122,10 +141,30 @@ class PythonEditor(QPlainTextEdit):
         return QColor(_COLORS[key][self.palette().base().color().lightness() < 128])
 
     def _layout_gutter(self) -> None:
-        width = 16 + self.fontMetrics().horizontalAdvance("9" * len(str(self.blockCount())))
+        width = 23 + self.fontMetrics().horizontalAdvance("9" * len(str(self.blockCount())))
         self.setViewportMargins(width, 0, 0, 0)
         area = self.contentsRect()
         self.line_numbers.setGeometry(area.left(), area.top(), width, area.height())
+
+    def toggle_breakpoint(self, cursor: QTextCursor | None = None) -> None:
+        if self.is_python:
+            block = (cursor or self.textCursor()).block()
+            marker = block.userData()
+            if isinstance(marker, _Breakpoint):
+                marker.enabled = not marker.enabled
+            else:
+                block.setUserData(_Breakpoint())
+            self.line_numbers.update()
+
+    def breakpoint_lines(self) -> list[int]:
+        lines: list[int] = []
+        block = self.document().firstBlock()
+        while block.isValid():
+            marker = block.userData()
+            if isinstance(marker, _Breakpoint) and marker.enabled:
+                lines.append(block.blockNumber() + 1)
+            block = block.next()
+        return lines
 
     def _update_gutter(self, rect: QRect, delta: int) -> None:
         if delta:

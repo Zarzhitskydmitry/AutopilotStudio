@@ -6,6 +6,7 @@ import os
 import subprocess
 import sys
 from contextlib import ExitStack
+from dataclasses import replace
 from pathlib import Path
 from threading import Event, Lock, RLock, Thread, current_thread
 from time import monotonic, sleep
@@ -15,6 +16,7 @@ from uuid import UUID, uuid4
 
 from . import ipc
 from ._desktop_broker import DesktopGrant
+from ._diagnostics import diagnostic_options
 from ._project_state import parse_grants
 from .contracts import ErrorCode, InstanceId, InstanceState, OperationError, OperationId, ProjectId
 from .runtime import RunError, RunManager, RunSpec, _timeout, status_fields
@@ -350,30 +352,53 @@ def _dispatch(manager: RunManager, request: ipc.Request) -> ipc.Success | ipc.Ac
         case "start_project":
             from .projects import Project
 
-            _fields(data, {"root", "profile", "trusted"}, {"capture_output"})
+            _fields(
+                data,
+                {"root", "profile", "trusted"},
+                {"capture_output", "diagnostic", "breakpoints"},
+            )
             if not _flag(data["trusted"]):
                 raise RunError(
                     ErrorCode.ACCESS_DENIED, "Explicit trusted-script authorization is required"
                 )
             root, profile = Path(_text(data["root"])), _text(data["profile"])
             capture_output = _flag(data.get("capture_output", False))
+            mode, lines = diagnostic_options(
+                data.get("diagnostic", "run"), data.get("breakpoints", [])
+            )
             try:
                 project = Project.open(root)
-                spec = project.run_spec(profile, trusted=True, capture_output=capture_output)
+                spec = project.run_spec(
+                    profile, trusted=True, capture_output=capture_output and mode == "run"
+                )
             except OSError:
                 raise RunError(
                     ErrorCode.TARGET_UNAVAILABLE, "Project files are unavailable"
                 ) from None
-            return ipc.Accepted(request_id, manager.start(spec))
+            return ipc.Accepted(
+                request_id, manager.start(replace(spec, diagnostic=mode, breakpoints=lines))
+            )
         case "start":
             _fields(
                 data,
                 {"script", "project_id"},
-                {"args", "trusted", "capture_output", "grants", "desktop", "run_timeout"},
+                {
+                    "args",
+                    "trusted",
+                    "capture_output",
+                    "grants",
+                    "desktop",
+                    "run_timeout",
+                    "diagnostic",
+                    "breakpoints",
+                },
             )
             argv = data.get("args", [])
             if not isinstance(argv, list):
                 raise ValueError("Script arguments must be a list")
+            mode, lines = diagnostic_options(
+                data.get("diagnostic", "run"), data.get("breakpoints", [])
+            )
             operation = manager.start(
                 RunSpec(
                     ProjectId(UUID(_text(data["project_id"]))),
@@ -384,6 +409,8 @@ def _dispatch(manager: RunManager, request: ipc.Request) -> ipc.Success | ipc.Ac
                     parse_grants(data.get("grants", {})),
                     _desktop_grant(data.get("desktop", {})),
                     _run_timeout(data.get("run_timeout")),
+                    diagnostic=mode,
+                    breakpoints=lines,
                 )
             )
             return ipc.Accepted(request_id, operation)
@@ -393,13 +420,23 @@ def _dispatch(manager: RunManager, request: ipc.Request) -> ipc.Success | ipc.Ac
                 raise RunError(ErrorCode.ACCESS_DENIED, "Explicit launch permission is required")
             manager.allow_launch()
             return ipc.Success(request_id, {"allowed": True})
-        case "pause" | "resume" | "stop" | "restart" | "info" | "journal":
-            _fields(data, {"instance_id"}, {"force"} if name == "stop" else set())
+        case "pause" | "resume" | "stop" | "restart" | "info" | "journal" | "diagnostics":
+            _fields(
+                data,
+                {"instance_id"},
+                {"force"} if name == "stop" else {"step"} if name == "resume" else set(),
+            )
             instance = InstanceId(UUID(_text(data["instance_id"])))
             if name == "pause":
                 return ipc.Accepted(request_id, manager.pause(instance))
             if name == "resume":
+                if "step" in data:
+                    return ipc.Accepted(
+                        request_id, manager.resume(instance, step=_text(data["step"]))
+                    )
                 return ipc.Accepted(request_id, manager.resume(instance))
+            if name == "diagnostics":
+                return ipc.Success(request_id, manager.diagnostics(instance))
             if name == "stop":
                 return ipc.Accepted(
                     request_id, manager.stop(instance, force=_flag(data.get("force", False)))
@@ -423,6 +460,7 @@ def _dispatch(manager: RunManager, request: ipc.Request) -> ipc.Success | ipc.Ac
                     "forced": run.forced,
                     "cleanup_confirmed": run.cleanup_confirmed,
                     "script": str(run.script) if run.script is not None else None,
+                    "diagnostics": run.diagnostic_data,
                     "error": (
                         {"code": run.error.code.value, "message": run.error.message}
                         if run.error is not None
