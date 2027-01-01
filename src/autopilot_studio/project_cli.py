@@ -14,7 +14,7 @@ from ._project_environment import ProjectEnvironment
 from ._project_files import invalid
 from ._project_git import ProjectGit
 from .contracts import RunError
-from .dispatcher import RuntimeClient
+from .dispatcher import RuntimeClient, add_permission_arguments, permission_arguments
 from .projects import LaunchProfile, Project
 
 
@@ -119,7 +119,7 @@ def main(argv: list[str]) -> int:
                 command.add_argument("--name")
             case "run":
                 command.add_argument("--profile", default="default")
-                command.add_argument("--trust", action="store_true", required=True)
+                add_permission_arguments(command)
                 command.add_argument("--capture-output", action="store_true")
                 command.add_argument("--namespace", default="runtime", help=argparse.SUPPRESS)
             case "lock":
@@ -146,13 +146,14 @@ def main(argv: list[str]) -> int:
         elif args.command == "import":
             data = import_archive(args.archive, args.root).manifest.wire()
         elif args.command == "run":
+            permissions = permission_arguments(args)
             with RuntimeClient(namespace=args.namespace) as client:
                 operation = client.call(
                     "start_project",
                     {
                         "root": str(args.root.resolve()),
                         "profile": args.profile,
-                        "trusted": args.trust,
+                        **permissions,
                         "capture_output": args.capture_output,
                     },
                 )

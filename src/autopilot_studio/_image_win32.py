@@ -2,6 +2,7 @@
 
 import ctypes as c
 import os
+from collections.abc import Callable
 from contextlib import ExitStack
 from ctypes import wintypes as w
 from pathlib import Path
@@ -72,7 +73,9 @@ _save = _api(
 _dispose = _api(_gdiplus, "GdipDisposeImage", c.c_int, c.c_void_p)
 
 
-def save_frame(frame: Frame, destination: Path) -> None:
+def save_frame(
+    frame: Frame, destination: Path, *, before_publish: Callable[[], None] | None = None
+) -> None:
     mime = _FORMATS.get(destination.suffix.lower())
     if mime is None:
         raise CaptureError(ErrorCode.INVALID_REQUEST, "Expected BMP, PNG or JPEG output")
@@ -97,11 +100,15 @@ def save_frame(frame: Frame, destination: Path) -> None:
                 "Creating the export image",
             )
             cleanup.callback(_dispose, image)
+            if before_publish is not None:
+                before_publish()
             fd, filename = mkstemp(prefix=".frame-", suffix=".tmp", dir=destination.parent)
             temporary = Path(filename)
             cleanup.callback(temporary.unlink, missing_ok=True)
             os.close(fd)
             _check(_save(image, str(temporary), c.byref(encoder), None), "Encoding the frame")
+            if before_publish is not None:
+                before_publish()
             # Windows rename is atomic within this directory and refuses an existing file.
             temporary.rename(destination)
     except OSError as error:

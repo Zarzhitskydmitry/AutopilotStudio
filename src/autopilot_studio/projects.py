@@ -11,6 +11,7 @@ from threading import RLock, Timer
 from typing import TYPE_CHECKING, cast
 from uuid import UUID, uuid4
 
+from ._permissions import TrustMode, authorize_launch
 from ._project_files import (
     LOCK,
     MANIFEST,
@@ -25,7 +26,7 @@ from ._project_files import (
     write_json,
 )
 from ._project_files import ProjectError as ProjectError
-from .contracts import ErrorCode, ProjectId
+from .contracts import ErrorCode, ProjectId, RunError
 
 if TYPE_CHECKING:
     from .runtime import RunSpec
@@ -406,18 +407,30 @@ class Project:
         self._draft_file(relative).unlink(missing_ok=True)
 
     def run_spec(
-        self, profile: str, *, trusted: bool = False, capture_output: bool = False
+        self,
+        profile: str,
+        *,
+        trusted: bool = False,
+        capture_output: bool = False,
+        trust_mode: TrustMode | None = None,
+        confirm_user: bool = False,
     ) -> RunSpec:
         from ._project_environment import ProjectEnvironment
         from .runtime import RunSpec
 
-        if trusted is not True:
-            raise ProjectError(
-                ErrorCode.ACCESS_DENIED, "Explicit trusted-script authorization is required"
+        try:
+            mode = authorize_launch(
+                trust_mode, confirm_user if trust_mode == TrustMode.USER else trusted
             )
+        except RunError as error:
+            raise ProjectError(error.code, str(error)) from None
         launch = dict(self.manifest.profiles).get(profile)
         if launch is None:
             raise invalid("Unknown launch profile")
+        if mode is TrustMode.USER and launch.secret_refs:
+            raise ProjectError(
+                ErrorCode.ACCESS_DENIED, "Environment secret references require trusted execution"
+            )
         if capture_output and launch.secret_refs:
             raise ProjectError(
                 ErrorCode.ACCESS_DENIED,
@@ -450,4 +463,6 @@ class Project:
             interpreter=interpreter,
             working_directory=directory,
             environment=tuple(variables.items()),
+            trust_mode=mode,
+            confirm_user=confirm_user,
         )

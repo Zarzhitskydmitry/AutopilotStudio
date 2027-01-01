@@ -76,6 +76,35 @@ class InputQueueTests(unittest.TestCase):
             [(65, False), (65, True), (66, False), (66, True), (67, False), (67, True)],
         )
 
+    def test_expired_permission_while_waiting_does_not_send_input(self):
+        from autopilot_studio._permissions import PermissionBroker, TrustMode
+        from autopilot_studio.contracts import ProjectId, RunError
+
+        entered, proceed = Event(), Event()
+        clock = [0.0]
+        lease = PermissionBroker(clock=lambda: clock[0]).issue(
+            self.b, ProjectId(uuid4()), TrustMode.USER, deadline=1
+        )
+
+        def send(events):
+            entered.set()
+            self.assertTrue(proceed.wait(2))
+            return len(events)
+
+        self.native.send.side_effect = send
+        first = self.submit(self.a, KeyPress("A"))
+        try:
+            self.assertTrue(entered.wait(2))
+            second = self.submit(self.b, KeyPress("B"), authorize=lambda: lease.check("desktop"))
+            clock[0] = 1
+        finally:
+            proceed.set()
+        first.result(2)
+        with self.assertRaises(RunError) as error:
+            second.result(2)
+        self.assertEqual(error.exception.code, ErrorCode.ACCESS_DENIED)
+        self.assertEqual(self.events(), [(65, False), (65, True)])
+
     def test_owner_cleanup_and_admission(self):
         self.submit(self.a, KeyPress("A", Press.DOWN)).result(2)
         self.submit(self.b, KeyPress("B", Press.DOWN)).result(2)

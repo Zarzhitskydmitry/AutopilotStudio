@@ -1,6 +1,7 @@
 """Typed client for the dispatcher-owned desktop resources of a managed run."""
 
 from dataclasses import dataclass
+from pathlib import Path
 from typing import cast
 from uuid import UUID
 
@@ -148,8 +149,17 @@ class ManagedDesktop:
             {"id": str(window.id), "action": _action_data(action, window.id), "timeout": timeout},
         )
 
-    def capture(self, window: DesktopWindow, *, timeout: float = 5) -> DesktopFrame:
-        result = request("desktop.capture", {"id": str(window.id), "timeout": timeout})
+    def capture(
+        self,
+        window: DesktopWindow,
+        *,
+        timeout: float = 5,
+        area: tuple[int, int, int, int] | None = None,
+    ) -> DesktopFrame:
+        data: ipc.JsonObject = {"id": str(window.id), "timeout": timeout}
+        if area is not None:
+            data["area"] = [*area]
+        result = request("desktop.capture", data)
         return DesktopFrame(
             UUID(cast(str, result["id"])),
             cast(int, result["width"]),
@@ -159,3 +169,6 @@ class ManagedDesktop:
 
     def release(self, frame: DesktopFrame) -> None:
         request("desktop.release", {"id": str(frame.id)})
+
+    def export(self, frame: DesktopFrame, destination: Path) -> None:
+        request("desktop.export", {"id": str(frame.id), "path": str(destination)})

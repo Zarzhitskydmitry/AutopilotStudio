@@ -183,6 +183,7 @@ _GROUPS: dict[
                 "Кадр из общего кеша диспетчера.",
             ),
             ("ManagedDesktop.release", api.ManagedDesktop.release, "Освобождение своего кадра."),
+            ("ManagedDesktop.export", api.ManagedDesktop.export, "Экспорт кадра по явному гранту."),
         ),
     ),
 }

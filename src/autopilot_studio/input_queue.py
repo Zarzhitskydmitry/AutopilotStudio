@@ -32,6 +32,7 @@ class InputTicket:
 class _Command:
     input: Input
     timeout: float | None
+    authorize: Callable[[], None] | None = None
     ticket: InputTicket = field(default_factory=InputTicket)
     interrupted: Event = field(default_factory=Event)
 
@@ -73,7 +74,13 @@ class InputQueue:
         self._thread = Thread(target=self._run, name="physical-input", daemon=True)
         self._thread.start()
 
-    def submit(self, command: Input, *, timeout: float | None = None) -> InputTicket:
+    def submit(
+        self,
+        command: Input,
+        *,
+        timeout: float | None = None,
+        authorize: Callable[[], None] | None = None,
+    ) -> InputTicket:
         if command.mode is not InputMode.ACTIVE:
             raise WindowError(ErrorCode.UNSUPPORTED, "Queue accepts physical input only")
         if timeout is not None and (not math.isfinite(timeout) or timeout <= 0):
@@ -83,7 +90,9 @@ class InputQueue:
                 raise _cancelled()
             if len(self._pending) >= self._capacity:
                 raise WindowError(ErrorCode.QUEUE_FULL, "Physical input queue is full")
-            work = _Command(command, timeout)
+            if authorize is not None:
+                authorize()
+            work = _Command(command, timeout, authorize)
             self._owners.add(command.owner)
             self._pending.append(work)
             self._condition.notify()
@@ -195,6 +204,8 @@ class InputQueue:
             while True:
                 if work.interrupted.is_set():
                     raise _cancelled()
+                if work.authorize is not None:
+                    work.authorize()
                 now = monotonic()
                 if now >= deadline:
                     raise WindowError(

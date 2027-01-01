@@ -9,6 +9,7 @@ from uuid import uuid4
 
 from . import _script_worker
 from ._desktop_broker import DesktopGrant
+from ._permissions import TrustMode
 from .capture import CaptureError, CaptureMethod, CaptureService
 from .contracts import (
     Click,
@@ -134,6 +135,7 @@ __all__ = [
     "TemplateMatcher",
     "TesseractOcr",
     "TextInput",
+    "TrustMode",
     "WaitOptions",
     "Window",
     "WindowError",

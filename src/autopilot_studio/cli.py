@@ -81,6 +81,7 @@ def _parser() -> argparse.ArgumentParser:
             command.add_argument("--locale", choices=("ru-RU", "en-US", "en-GB"))
     commands.add_parser("run", help="manage scripts through the local dispatcher")
     commands.add_parser("project", help="create and run local Python projects")
+    commands.add_parser("security", help="manage Windows credentials")
     return parser
 
 
@@ -189,6 +190,10 @@ def main(argv: list[str] | None = None) -> int:
         from .project_cli import main as project_main
 
         return project_main(arguments[1:])
+    if arguments[:1] == ["security"]:
+        from ._security_cli import main as security_main
+
+        return security_main(arguments[1:])
     args = _parser().parse_args(arguments)
     try:
         result = _dispatch(args)

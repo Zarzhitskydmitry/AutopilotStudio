@@ -365,6 +365,7 @@ class CaptureService:
         path: Path,
         *,
         authorize: Callable[[Path], bool] | None = None,
+        before_publish: Callable[[], None] | None = None,
     ) -> None:
         with self.borrow(owner, ref) as frame:
             destination = path.resolve()
@@ -376,7 +377,7 @@ class CaptureService:
                 raise CaptureError(ErrorCode.UNSUPPORTED, "GDI+ export requires Windows")
             from ._image_win32 import save_frame
 
-            save_frame(frame, destination)
+            save_frame(frame, destination, before_publish=before_publish)
 
     def release(self, owner: InstanceId, ref: FrameRef) -> None:
         with self._condition:

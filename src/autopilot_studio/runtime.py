@@ -5,6 +5,7 @@ import re
 import subprocess
 import sys
 from collections import OrderedDict, deque
+from collections.abc import Callable
 from contextlib import ExitStack
 from dataclasses import dataclass, field, replace
 from datetime import datetime, timezone
@@ -19,7 +20,15 @@ from uuid import UUID, uuid4
 from . import ipc
 from ._desktop_broker import DesktopBroker, DesktopGrant, DesktopOwner
 from ._diagnostics import STEPS, diagnostic_options
+from ._permissions import (
+    PermissionBroker,
+    PermissionLease,
+    TrustMode,
+    authorize_launch,
+    grant_lifetime,
+)
 from ._project_state import Grants, ProjectState
+from ._secrets import SecretAddress
 from .contracts import (
     ErrorCode,
     InstanceId,
@@ -56,6 +65,10 @@ class RunSpec:
     environment: tuple[tuple[str, str], ...] | None = field(default=None, repr=False)
     diagnostic: str = "run"
     breakpoints: tuple[int, ...] = ()
+    trust_mode: TrustMode | None = None
+    confirm_user: bool = False
+    grant_ttl: float | None = None
+    credentials: tuple[SecretAddress, ...] = ()
 
 
 @dataclass(frozen=True, slots=True)
@@ -92,6 +105,7 @@ class _Run:
     status: InstanceStatus
     startup: OperationId
     deadline: float
+    permissions: PermissionLease
     started: float = field(default_factory=monotonic)
     finished: float | None = None
     process: subprocess.Popen[bytes] | None = None
@@ -150,6 +164,7 @@ class RunManager:
         self._completed: OrderedDict[OperationId, float] = OrderedDict()
         self._events: deque[ipc.Event] = deque(maxlen=1024)
         self._project_state = ProjectState()
+        self._permissions = PermissionBroker()
         self._sequence = 0
         self._closed = False
         self._desktop_adapter = desktop_adapter
@@ -190,10 +205,15 @@ class RunManager:
         self.close()
 
     def start(self, spec: RunSpec) -> OperationId:
-        if spec.trusted is not True:
-            raise RunError(
-                ErrorCode.ACCESS_DENIED, "Explicit trusted-script authorization is required"
-            )
+        trust = authorize_launch(
+            spec.trust_mode,
+            spec.confirm_user if spec.trust_mode == TrustMode.USER else spec.trusted,
+        )
+        lifetime = grant_lifetime(spec.grant_ttl)
+        if len(spec.credentials) > 16 or any(
+            key.project != spec.project_id for key in spec.credentials
+        ):
+            raise ValueError("Credential permissions must belong to this project")
         if (
             len(spec.args) > 32
             or any(not isinstance(value, str) or "\0" in value for value in spec.args)
@@ -219,7 +239,12 @@ class RunManager:
             if self._active() >= self._max_active:
                 raise RunError(ErrorCode.QUEUE_FULL, "Active script limit reached")
             operation = self._accept(InstanceId(uuid4()))
-            self._spawn(replace(spec, script=path), operation)
+            self._spawn(
+                replace(spec, script=path),
+                operation,
+                trust,
+                monotonic() + lifetime if lifetime is not None else None,
+            )
             return operation
 
     def emergency_stop(self) -> OperationId:
@@ -358,6 +383,7 @@ class RunManager:
             if self._blocked:
                 raise RunError(ErrorCode.ACCESS_DENIED, "Emergency stop blocks new launches")
             run = self._lookup(instance)
+            run.permissions.check("restart")
             if (
                 self._closed
                 or run.replacement is not None
@@ -368,7 +394,7 @@ class RunManager:
                 raise RunError(ErrorCode.QUEUE_FULL, "Active script limit reached")
             operation = self._accept(InstanceId(uuid4()))
             if run.status.state in _TERMINAL:
-                self._spawn(run.spec, operation)
+                self._spawn(run.spec, operation, run.permissions.mode, run.permissions.deadline)
             else:
                 run.replacement = operation
                 self._begin_stop(run, False)
@@ -422,6 +448,47 @@ class RunManager:
     def journal(self, instance: InstanceId) -> tuple[JournalEntry, ...]:
         with self._condition:
             return tuple(self._lookup(instance).log)
+
+    def permission_status(self, instance: InstanceId) -> ipc.JsonObject:
+        with self._condition:
+            run = self._lookup(instance)
+            status = run.permissions.status()
+            if run.status.state in _TERMINAL and status["state"] == "active":
+                status["state"] = "closed"
+            namespaces: ipc.JsonObject = {}
+            for namespace, actions in run.spec.grants:
+                namespaces[namespace] = [*sorted(actions)]
+            status["namespaces"] = namespaces
+            regions: ipc.JsonObject = {title: [*area] for title, area in run.spec.desktop.regions}
+            status["desktop"] = {
+                "titles": list(run.spec.desktop.titles),
+                "input": run.spec.desktop.input,
+                "capture": run.spec.desktop.capture,
+                "regions": regions,
+                "exports": [str(path) for path in run.spec.desktop.exports],
+            }
+            return status
+
+    def revoke_permissions(self, instance: InstanceId) -> bool:
+        with self._condition:
+            run = self._lookup(instance)
+            revoked = run.permissions.revoke()
+            self._revoke_desktop(run)
+            return revoked
+
+    def _use_credential(
+        self, instance: InstanceId, address: SecretAddress, adapter: Callable[[memoryview], object]
+    ) -> None:
+        with self._condition:
+            run = self._lookup(instance)
+            run.permissions.check("secret", allowed=run.status.state == InstanceState.RUNNING)
+
+        def while_running(value: memoryview) -> object:
+            with self._condition:
+                run.permissions.check("secret", allowed=run.status.state == InstanceState.RUNNING)
+            return adapter(value)
+
+        self._permissions.use_secret(run.permissions, address, while_running)
 
     def diagnostics(self, instance: InstanceId) -> ipc.JsonObject:
         with self._condition:
@@ -517,16 +584,21 @@ class RunManager:
         run.log.append(JournalEntry(datetime.now(timezone.utc), "state", state.value))
         self._emit("instance_state", status_fields(run.status))
 
-    def _spawn(self, spec: RunSpec, operation: OperationId) -> None:
+    def _spawn(
+        self, spec: RunSpec, operation: OperationId, mode: TrustMode, deadline: float | None
+    ) -> None:
         instance = self._operations[operation].instance_id
         run = _Run(
             spec,
             InstanceStatus(instance, spec.project_id, InstanceState.STARTING),
             operation,
             monotonic() + self._start_timeout,
+            self._permissions.issue(
+                instance, spec.project_id, mode, deadline=deadline, secrets=spec.credentials
+            ),
         )
         if spec.desktop.titles:
-            run.desktop = DesktopOwner(spec.desktop)
+            run.desktop = DesktopOwner(spec.desktop, lease=run.permissions)
         self._runs[instance] = run
         self._state(run, InstanceState.STARTING)
         thread = Thread(
@@ -557,8 +629,7 @@ class RunManager:
         if run.status.state != InstanceState.STOPPING:
             starting = run.status.state == InstanceState.STARTING
             self._state(run, InstanceState.STOPPING)
-            if self._broker is not None and run.desktop is not None:
-                self._broker.revoke(run.status.instance_id, run.desktop)
+            self._revoke_desktop(run)
             run.deadline = monotonic() + self._stop_grace
             if run.control is not None:
                 self._finish(run.control[1], _CANCELLED)
@@ -567,6 +638,10 @@ class RunManager:
                 run.forced = True
             elif not force and notify:
                 self._send_command(run, ipc.Request(uuid4(), "stop", {}))
+
+    def _revoke_desktop(self, run: _Run) -> None:
+        if self._broker is not None and run.desktop is not None and not run.desktop.cancel.is_set():
+            self._broker.revoke(run.status.instance_id, run.desktop)
 
     def _receive(self, run: _Run, session: ipc.ServerSession, message: ipc.Message) -> None:
         if isinstance(message, ipc.Success):
@@ -608,11 +683,14 @@ class RunManager:
         ):
             request_id = accepted.request_id
             try:
+                run.permissions.check("project")
                 result = self._project_state.call(
-                    run.spec.project_id, run.spec.grants, accepted.name[8:], accepted.arguments
+                    run.permissions.project, run.spec.grants, accepted.name[8:], accepted.arguments
                 )
+                run.permissions.record("project", ok=True)
                 reply: ipc.Message = ipc.Success(request_id, result)
             except RunError as denied:
+                run.permissions.record("project", ok=False)
                 reply = ipc.Failure(request_id, OperationError(denied.code, str(denied)))
             except ValueError, ipc.ProtocolError:
                 reply = ipc.Failure(
@@ -621,6 +699,7 @@ class RunManager:
             self._send_command(run, reply)
         elif accepted.name.startswith("desktop.") and run.status.state != InstanceState.STOPPING:
             try:
+                run.permissions.check("desktop")
                 if run.desktop is None:
                     raise RunError(ErrorCode.ACCESS_DENIED, "No desktop permissions for this run")
                 if run.status.state != InstanceState.RUNNING:
@@ -636,6 +715,7 @@ class RunManager:
                 )
                 run.desktop_request = accepted.request_id
             except (RunError, WindowError) as denied:
+                run.permissions.record("desktop", ok=False)
                 self._send_command(
                     run, ipc.Failure(accepted.request_id, OperationError(denied.code, str(denied)))
                 )
@@ -676,8 +756,11 @@ class RunManager:
             return
         request_id, run.desktop_request = run.desktop_request, None
         try:
+            run.permissions.check("desktop")
             reply: ipc.Message = ipc.Success(request_id, pending.result())
+            run.permissions.record("desktop", ok=True)
         except (RunError, WindowError) as error:
+            run.permissions.record("desktop", ok=False)
             reply = ipc.Failure(request_id, OperationError(error.code, str(error)))
         except ValueError, KeyError, OSError:
             reply = ipc.Failure(
@@ -736,6 +819,8 @@ class RunManager:
                     message = None
                 with self._condition:
                     now = monotonic()
+                    if run.permissions.expire():
+                        self._revoke_desktop(run)
                     if run.status.state == InstanceState.STARTING and now >= run.deadline:
                         run.failure = OperationError(
                             ErrorCode.EXECUTION_TIMEOUT, "Worker readiness expired"
@@ -865,7 +950,17 @@ class RunManager:
                 self._finish(run.stop, run.failure)
             if run.replacement is not None:
                 if confirmed and not self._closed and not self._blocked:
-                    self._spawn(run.spec, run.replacement)
+                    try:
+                        run.permissions.check("restart")
+                    except RunError as error:
+                        self._finish(run.replacement, OperationError(error.code, str(error)))
+                    else:
+                        self._spawn(
+                            run.spec,
+                            run.replacement,
+                            run.permissions.mode,
+                            run.permissions.deadline,
+                        )
                 else:
                     self._finish(run.replacement, run.failure or _CANCELLED)
             self._history.append(run.status.instance_id)

@@ -175,6 +175,7 @@ class DesktopContracts(unittest.TestCase):
             target.window_id = uuid4()
             fixture = SimpleNamespace(title="fixture")
             windows.find_windows.return_value = (fixture,)
+            windows.inspect.return_value = fixture
             frame_id = uuid4()
             capture.capture.return_value = FrameRef(
                 frame_id,

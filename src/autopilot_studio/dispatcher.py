@@ -15,8 +15,9 @@ from typing import Self
 from uuid import UUID, uuid4
 
 from . import ipc
-from ._desktop_broker import DesktopGrant
+from ._desktop_broker import DesktopGrant, parse_capture_area
 from ._diagnostics import diagnostic_options
+from ._permissions import TrustMode, authorize_launch, grant_lifetime
 from ._project_state import parse_grants
 from .contracts import ErrorCode, InstanceId, InstanceState, OperationError, OperationId, ProjectId
 from .runtime import RunError, RunManager, RunSpec, _timeout, status_fields
@@ -354,13 +355,20 @@ def _dispatch(manager: RunManager, request: ipc.Request) -> ipc.Success | ipc.Ac
 
             _fields(
                 data,
-                {"root", "profile", "trusted"},
-                {"capture_output", "diagnostic", "breakpoints"},
+                {"root", "profile"},
+                {
+                    "capture_output",
+                    "diagnostic",
+                    "breakpoints",
+                    "trusted",
+                    "trust_mode",
+                    "confirm_user",
+                    "grants",
+                    "desktop",
+                    "grant_ttl",
+                },
             )
-            if not _flag(data["trusted"]):
-                raise RunError(
-                    ErrorCode.ACCESS_DENIED, "Explicit trusted-script authorization is required"
-                )
+            trust, trusted, user = _launch_trust(data)
             root, profile = Path(_text(data["root"])), _text(data["profile"])
             capture_output = _flag(data.get("capture_output", False))
             mode, lines = diagnostic_options(
@@ -369,14 +377,28 @@ def _dispatch(manager: RunManager, request: ipc.Request) -> ipc.Success | ipc.Ac
             try:
                 project = Project.open(root)
                 spec = project.run_spec(
-                    profile, trusted=True, capture_output=capture_output and mode == "run"
+                    profile,
+                    trusted=trusted,
+                    trust_mode=trust,
+                    confirm_user=user,
+                    capture_output=capture_output and mode == "run",
                 )
             except OSError:
                 raise RunError(
                     ErrorCode.TARGET_UNAVAILABLE, "Project files are unavailable"
                 ) from None
             return ipc.Accepted(
-                request_id, manager.start(replace(spec, diagnostic=mode, breakpoints=lines))
+                request_id,
+                manager.start(
+                    replace(
+                        spec,
+                        diagnostic=mode,
+                        breakpoints=lines,
+                        grants=parse_grants(data.get("grants", {})),
+                        desktop=_desktop_grant(data.get("desktop", {})),
+                        grant_ttl=_permission_ttl(data.get("grant_ttl")),
+                    )
+                ),
             )
         case "start":
             _fields(
@@ -391,11 +413,15 @@ def _dispatch(manager: RunManager, request: ipc.Request) -> ipc.Success | ipc.Ac
                     "run_timeout",
                     "diagnostic",
                     "breakpoints",
+                    "trust_mode",
+                    "confirm_user",
+                    "grant_ttl",
                 },
             )
             argv = data.get("args", [])
             if not isinstance(argv, list):
                 raise ValueError("Script arguments must be a list")
+            trust, trusted, user = _launch_trust(data)
             mode, lines = diagnostic_options(
                 data.get("diagnostic", "run"), data.get("breakpoints", [])
             )
@@ -404,13 +430,16 @@ def _dispatch(manager: RunManager, request: ipc.Request) -> ipc.Success | ipc.Ac
                     ProjectId(UUID(_text(data["project_id"]))),
                     Path(_text(data["script"])),
                     tuple(_text(value, empty=True) for value in argv),
-                    _flag(data.get("trusted", False)),
+                    trusted,
                     _flag(data.get("capture_output", False)),
                     parse_grants(data.get("grants", {})),
                     _desktop_grant(data.get("desktop", {})),
                     _run_timeout(data.get("run_timeout")),
                     diagnostic=mode,
                     breakpoints=lines,
+                    trust_mode=trust,
+                    confirm_user=user,
+                    grant_ttl=_permission_ttl(data.get("grant_ttl")),
                 )
             )
             return ipc.Accepted(request_id, operation)
@@ -420,6 +449,12 @@ def _dispatch(manager: RunManager, request: ipc.Request) -> ipc.Success | ipc.Ac
                 raise RunError(ErrorCode.ACCESS_DENIED, "Explicit launch permission is required")
             manager.allow_launch()
             return ipc.Success(request_id, {"allowed": True})
+        case "permissions" | "revoke-permissions":
+            _fields(data, {"instance_id"})
+            instance = InstanceId(UUID(_text(data["instance_id"])))
+            if name == "permissions":
+                return ipc.Success(request_id, manager.permission_status(instance))
+            return ipc.Success(request_id, {"revoked": manager.revoke_permissions(instance)})
         case "pause" | "resume" | "stop" | "restart" | "info" | "journal" | "diagnostics":
             _fields(
                 data,
@@ -542,14 +577,22 @@ def _flag(value: ipc.JsonValue) -> bool:
 def _desktop_grant(data: ipc.JsonValue) -> DesktopGrant:
     if not isinstance(data, dict):
         raise ValueError("Invalid desktop grant")
-    _fields(data, set(), {"titles", "input", "capture"})
+    _fields(data, set(), {"titles", "input", "capture", "regions", "exports"})
     titles = data.get("titles", [])
-    if not isinstance(titles, list):
-        raise ValueError("Expected a list of window titles")
+    regions = data.get("regions", {})
+    exports = data.get("exports", [])
+    if (
+        not isinstance(titles, list)
+        or not isinstance(regions, dict)
+        or not isinstance(exports, list)
+    ):
+        raise ValueError("Invalid desktop permission resources")
     return DesktopGrant(
         tuple(_text(title) for title in titles),
         _flag(data.get("input", False)),
         _flag(data.get("capture", False)),
+        tuple((_text(title), parse_capture_area(area)) for title, area in regions.items()),
+        tuple(Path(_text(path)) for path in exports),
     )
 
 
@@ -560,6 +603,85 @@ def _run_timeout(value: ipc.JsonValue) -> float | None:
         raise ValueError("Invalid script watchdog timeout")
     _timeout(value)
     return value
+
+
+def _permission_ttl(value: ipc.JsonValue) -> float | None:
+    if value is not None and type(value) not in (int, float):
+        raise ValueError("Invalid permission lifetime")
+    return grant_lifetime(value if isinstance(value, (int, float)) else None)
+
+
+def _launch_trust(data: ipc.JsonObject) -> tuple[TrustMode, bool, bool]:
+    mode = TrustMode(_text(data["trust_mode"])) if "trust_mode" in data else None
+    trusted = _flag(data.get("trusted", False))
+    user = _flag(data.get("confirm_user", False))
+    if (user and mode is not TrustMode.USER) or (trusted and mode is TrustMode.USER):
+        raise ValueError("Conflicting launch authorization")
+    return authorize_launch(mode, user if mode is TrustMode.USER else trusted), trusted, user
+
+
+def add_permission_arguments(parser: argparse.ArgumentParser) -> None:
+    modes = parser.add_mutually_exclusive_group(required=True)
+    modes.add_argument(
+        "--trust", action="store_true", help="explicitly authorize trusted execution"
+    )
+    modes.add_argument(
+        "--user",
+        action="store_true",
+        help="apply API grants and acknowledge that direct code uses current Windows rights",
+    )
+    modes.add_argument("--restricted", action="store_true", help="requires verified OS isolation")
+    parser.add_argument("--grant-ttl", type=float, metavar="SECONDS")
+    parser.add_argument("--grant", action="append", default=[], metavar="NAMESPACE=RIGHT,RIGHT")
+    parser.add_argument("--allow-window", action="append", default=[], metavar="TITLE")
+    parser.add_argument("--allow-input", action="store_true")
+    parser.add_argument("--allow-capture", action="store_true")
+    parser.add_argument("--capture-region", action="append", default=[], metavar="TITLE=X,Y,W,H")
+    parser.add_argument("--allow-export", action="append", type=Path, default=[], metavar="PATH")
+
+
+def permission_arguments(args: argparse.Namespace) -> ipc.JsonObject:
+    result: ipc.JsonObject = {"trusted": args.trust}
+    if args.user:
+        result.update(trust_mode=TrustMode.USER.value, confirm_user=True)
+    if args.restricted:
+        authorize_launch(TrustMode.RESTRICTED, False)
+    if args.grant_ttl is not None:
+        result["grant_ttl"] = grant_lifetime(args.grant_ttl)
+    grants: ipc.JsonObject = {}
+    for grant in args.grant:
+        namespace, separator, rights = grant.partition("=")
+        if not separator or namespace in grants:
+            raise ValueError("Expected one grant per namespace in NAMESPACE=RIGHT,RIGHT form")
+        grants[namespace] = rights.split(",")
+    if grants:
+        parse_grants(grants)
+        result["grants"] = grants
+    if (
+        args.allow_window
+        or args.allow_input
+        or args.allow_capture
+        or args.capture_region
+        or args.allow_export
+    ):
+        regions: ipc.JsonObject = {}
+        for region in args.capture_region:
+            title, separator, coordinates = region.rpartition("=")
+            if not separator or title in regions:
+                raise ValueError("Expected one capture region per title in TITLE=X,Y,W,H form")
+            regions[title] = [int(coordinate) for coordinate in coordinates.split(",")]
+        desktop: ipc.JsonObject = {
+            "titles": args.allow_window,
+            "input": args.allow_input,
+            "capture": args.allow_capture,
+        }
+        if regions:
+            desktop["regions"] = regions
+        if args.allow_export:
+            desktop["exports"] = [str(path.absolute()) for path in args.allow_export]
+        _desktop_grant(desktop)
+        result["desktop"] = desktop
+    return result
 
 
 def _windows() -> None:
@@ -576,27 +698,27 @@ def main(argv: list[str] | None = None) -> int:
     start = commands.add_parser("start")
     start.add_argument("script", type=Path)
     start.add_argument("--project", type=UUID, required=True)
-    start.add_argument(
-        "--trust",
-        action="store_true",
-        required=True,
-        help="execute user code with current Windows rights",
-    )
+    add_permission_arguments(start)
     start.add_argument(
         "--capture-output", action="store_true", help="keep script output in its in-memory journal"
     )
     start.add_argument("--arg", action="append", default=[])
-    start.add_argument("--grant", action="append", default=[], metavar="NAMESPACE=RIGHT,RIGHT")
-    start.add_argument("--allow-window", action="append", default=[], metavar="TITLE")
-    start.add_argument("--allow-input", action="store_true")
-    start.add_argument("--allow-capture", action="store_true")
     start.add_argument("--run-timeout", type=float)
     commands.add_parser("snapshot")
     commands.add_parser("emergency-stop")
     commands.add_parser("allow-launch").add_argument(
         "--confirm", action="store_true", required=True
     )
-    for name in ("pause", "resume", "stop", "restart", "info", "journal"):
+    for name in (
+        "pause",
+        "resume",
+        "stop",
+        "restart",
+        "info",
+        "journal",
+        "permissions",
+        "revoke-permissions",
+    ):
         command = commands.add_parser(name)
         command.add_argument("instance_id", type=UUID)
         if name == "stop":
@@ -613,30 +735,13 @@ def main(argv: list[str] | None = None) -> int:
             return 0
         data: ipc.JsonObject = {}
         if arguments.command == "start":
-            grants: ipc.JsonObject = {}
-            for grant in arguments.grant:
-                namespace, separator, rights = grant.partition("=")
-                if not separator or namespace in grants:
-                    raise ValueError(
-                        "Expected one grant per namespace in NAMESPACE=RIGHT,RIGHT form"
-                    )
-                grants[namespace] = rights.split(",")
             data = {
+                **permission_arguments(arguments),
                 "script": str(arguments.script.resolve()),
                 "project_id": str(arguments.project),
-                "trusted": arguments.trust,
                 "capture_output": arguments.capture_output,
                 "args": arguments.arg,
             }
-            if grants:
-                parse_grants(grants)
-                data["grants"] = grants
-            if arguments.allow_window or arguments.allow_input or arguments.allow_capture:
-                data["desktop"] = {
-                    "titles": arguments.allow_window,
-                    "input": arguments.allow_input,
-                    "capture": arguments.allow_capture,
-                }
             if arguments.run_timeout is not None:
                 data["run_timeout"] = arguments.run_timeout
         elif arguments.command == "allow-launch":
