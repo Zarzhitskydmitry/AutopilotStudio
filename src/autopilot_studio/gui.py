@@ -34,7 +34,9 @@ from PySide6.QtWidgets import (
 
 from ._gui_diagnostics import DiagnosticViews
 from ._gui_editor import PythonEditor
+from ._gui_help import HelpPanel
 from ._gui_runtime import RunPanel
+from ._gui_tools import ToolsPanel
 from ._project_environment import ProjectEnvironment
 from ._project_files import LOCK, MANIFEST, read_bytes, write_bytes
 from .contracts import RunError
@@ -89,16 +91,7 @@ _TEXT = {
         "Создайте проект или откройте файл Python.",
         "Create a project or open a Python file.",
     ),
-    "tools_body": (
-        "Захват, поиск и OCR доступны через CLI autopilot.",
-        "Capture, vision, and OCR are available through the autopilot CLI.",
-    ),
-    "help_body": (
-        "Откройте меню «Вид», чтобы вернуть вкладку или панель. "
-        "Офлайн-справка по Python API доступна через autopilot help.",
-        "Use the View menu to reopen a tab or panel. "
-        "Run autopilot help for the offline Python API reference.",
-    ),
+    "open_tools": ("Выбрать окно…", "Choose window…"),
     "no_tabs": ("Нет открытых вкладок", "No open tabs"),
     "open_editor": ("Открыть редактор", "Open editor"),
     "new_project": ("Новый проект…", "New project…"),
@@ -276,17 +269,21 @@ class Workspace(QMainWindow):
         self.stack.addWidget(empty)
         self.setCentralWidget(self.stack)
         self._build_navigation()
+        self.tools = ToolsPanel(lambda: self.language == "en", self._insert_tool_code)
+        self.help_panel = HelpPanel(lambda: self.language == "en")
 
         for key in _PAGES:
             page = QWidget()
             page.setObjectName(key)
             layout = QVBoxLayout(page)
             layout.setContentsMargins(18, 18, 18, 18)
-            self.page_labels[key] = self._label(layout)
             if key == "editor":
+                self.page_labels[key] = self._label(layout)
                 self._build_editor(layout)
+            elif key == "tools":
+                layout.addWidget(self.tools)
             else:
-                layout.addStretch()
+                layout.addWidget(self.help_panel)
             self.pages[key] = page
         for key in _PANELS:
             dock = QDockWidget(self)
@@ -301,6 +298,13 @@ class Workspace(QMainWindow):
                 self.project_tree.itemActivated.connect(self._activate_tree_file)
                 layout.addWidget(self.project_tree)
                 self.project_tree.hide()
+            elif key == "target":
+                self.dock_labels[key].setTextFormat(Qt.TextFormat.PlainText)
+                self.target_button = QPushButton()
+                self.target_button.clicked.connect(partial(self.open_page, "tools"))
+                self.tools.target_changed.connect(self._show_tool_target)
+                layout.addWidget(self.target_button)
+                layout.addStretch()
             elif key == "runs":
                 self.dock_labels[key].hide()
                 layout.addWidget(self.runtime)
@@ -421,6 +425,9 @@ class Workspace(QMainWindow):
         self.find_button.setText(self._text("find_next"))
         self.runtime.translate()
         self.diagnostic_views.translate()
+        self.tools.translate()
+        self.help_panel.translate()
+        self.target_button.setText(self._text("open_tools"))
         self.breakpoint_action.setText(self._text("breakpoint"))
         self.empty_label.setText(self._text("no_tabs"))
         self.empty_button.setText(self._text("open_editor"))
@@ -439,14 +446,35 @@ class Workspace(QMainWindow):
             dock.setWindowTitle(self._text(key))
             self.dock_labels[key].setText(self._text(f"{key}_body"))
         for key, page in self.pages.items():
-            self.page_labels[key].setText(self._text(f"{key}_body"))
+            if key in self.page_labels:
+                self.page_labels[key].setText(self._text(f"{key}_body"))
             self.page_actions[key].setText(self._text(key))
             index = self.tabs.indexOf(page)
             if index >= 0:
                 self.tabs.setTabText(index, self._text(key))
         if self.project is not None:
             self.dock_labels["project"].setText(self.project.manifest.name)
+        self._show_tool_target(self.tools.windows.currentText())
         self._show_diagnostic()
+
+    def _show_tool_target(self, title: str) -> None:
+        self.dock_labels["target"].setText(title or self._text("target_body"))
+
+    def _insert_tool_code(self, source: str) -> bool:
+        editor = self.documents.currentWidget()
+        if (
+            not isinstance(editor, PythonEditor)
+            or editor.isReadOnly()
+            or self.open_documents[editor].path.suffix.lower() != ".py"
+        ):
+            return False
+        cursor = editor.textCursor()
+        cursor.movePosition(QTextCursor.MoveOperation.End)
+        cursor.insertText(("\n\n" if not editor.document().isEmpty() else "") + source)
+        editor.setTextCursor(cursor)
+        self.open_page("editor")
+        editor.setFocus()
+        return True
 
     def _build_editor(self, layout: QVBoxLayout) -> None:
         self.documents = QTabWidget()
@@ -662,7 +690,9 @@ class Workspace(QMainWindow):
         editor.setFocus()
 
     def _edited(self, editor: PythonEditor) -> None:
-        document = self.open_documents[editor]
+        document = self.open_documents.get(editor)
+        if document is None:
+            return
         dirty = editor.toPlainText() != document.saved
         index = self.documents.indexOf(editor)
         self.documents.setTabText(index, document.path.name + (" *" if dirty else ""))
@@ -975,6 +1005,7 @@ class Workspace(QMainWindow):
             event.ignore()
             return
         self.runtime.shutdown()
+        self.tools.shutdown()
         for editor in tuple(self.open_documents):
             self._remove_document(editor)
         self.settings.setValue("geometry", self.saveGeometry())
