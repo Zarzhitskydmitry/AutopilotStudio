@@ -59,22 +59,40 @@ class RestrictedRuntimeTests(unittest.TestCase):
                     "-I",
                     "-S",
                     "-c",
+                    "import sys\n"
+                    "sys.stderr = sys.stdout\n"
                     "from pathlib import Path\n"
                     "assert Path('probe-control').read_bytes() == b'control'\n"
                     "try:\n"
                     "    Path('probe-denied').read_bytes()\n"
                     "except PermissionError:\n"
-                    "    print(input())\n"
+                    "    pass\n"
                     "else:\n"
-                    "    raise SystemExit(11)\n",
+                    "    raise SystemExit(11)\n"
+                    "import ctypes, os\n"
+                    "assert ctypes.windll.kernel32.GetCurrentProcessId() == os.getpid()\n"
+                    "callback = ctypes.CFUNCTYPE(ctypes.c_int, ctypes.c_int)(lambda value: value + 1)\n"
+                    "assert callback(41) == 42\n"
+                    "try:\n"
+                    "    user32 = ctypes.WinDLL('user32.dll', use_last_error=True)\n"
+                    "except OSError as error:\n"
+                    "    assert error.winerror in (5, 1114), error\n"
+                    "else:\n"
+                    "    user32.OpenInputDesktop.argtypes = (ctypes.c_uint32, ctypes.c_int, ctypes.c_uint32)\n"
+                    "    user32.OpenInputDesktop.restype = ctypes.c_void_p\n"
+                    "    assert not user32.OpenInputDesktop(0, False, 1)\n"
+                    "print(input())\n",
                 ],
             )
             try:
                 process.stdin.write(b"container-pipe\n")
                 process.stdin.flush()
                 status = process.wait(timeout=10)
-                self.assertEqual(status, 0, f"Restricted CPython exited with 0x{status:08X}")
-                self.assertEqual(process.stdout.readline().strip(), b"container-pipe")
+                output = process.stdout.read().strip()
+                self.assertEqual(
+                    status, 0, f"Restricted CPython exited with 0x{status:08X}: {output!r}"
+                )
+                self.assertEqual(output, b"container-pipe")
             finally:
                 job.cleanup(process, 5)
                 job.close()

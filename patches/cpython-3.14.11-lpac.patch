@@ -1,0 +1,72 @@
+--- a/Modules/_ctypes/callproc.c
++++ b/Modules/_ctypes/callproc.c
+@@ -1105,7 +1105,11 @@
+     BSTR descr=NULL, helpfile=NULL, source=NULL;
+     GUID guid;
+     DWORD helpcontext=0;
+-    LPOLESTR progid;
++    LPOLESTR progid = NULL;
++    HMODULE ole32 = NULL;
++    typedef HRESULT (WINAPI *LookupProgID)(REFCLSID, LPOLESTR *);
++    typedef void (WINAPI *FreeComMemory)(LPVOID);
++    FreeComMemory free_com_memory = NULL;
+     PyObject *obj;
+     LPOLESTR text;
+
+@@ -1128,18 +1132,27 @@
+         goto failed;
+
+     pei->lpVtbl->GetDescription(pei, &descr);
+-    pei->lpVtbl->GetGUID(pei, &guid);
++    hr = pei->lpVtbl->GetGUID(pei, &guid);
+     pei->lpVtbl->GetHelpContext(pei, &helpcontext);
+     pei->lpVtbl->GetHelpFile(pei, &helpfile);
+     pei->lpVtbl->GetSource(pei, &source);
+
+     pei->lpVtbl->Release(pei);
+
++    // Resolving an optional ProgID must not make Ole32 a load-time dependency.
++    if (SUCCEEDED(hr)) {
++        ole32 = LoadLibraryExW(L"ole32.dll", NULL, LOAD_LIBRARY_SEARCH_SYSTEM32);
++        if (ole32 != NULL) {
++            LookupProgID lookup_progid = (LookupProgID)GetProcAddress(ole32, "ProgIDFromCLSID");
++            free_com_memory = (FreeComMemory)GetProcAddress(ole32, "CoTaskMemFree");
++            if (lookup_progid != NULL && free_com_memory != NULL) {
++                lookup_progid(&guid, &progid);
++            }
++        }
++    }
++
+   failed:
+     Py_END_ALLOW_THREADS
+-
+-    progid = NULL;
+-    ProgIDFromCLSID(&guid, &progid);
+
+     text = FormatError(errcode);
+     obj = Py_BuildValue(
+@@ -1153,6 +1166,12 @@
+         Py_DECREF(obj);
+     }
+     LocalFree(text);
++    if (progid != NULL) {
++        free_com_memory(progid);
++    }
++    if (ole32 != NULL) {
++        FreeLibrary(ole32);
++    }
+
+     if (descr)
+         SysFreeString(descr);
+--- a/PC/python_nt.rc
++++ b/PC/python_nt.rc
+@@ -8,9 +8,6 @@
+ #define RT_MANIFEST 24
+ #endif
+
+-// Include the manifest file that indicates we support all
+-// current versions of Windows.
+-2 RT_MANIFEST "python.manifest"
+
+ /////////////////////////////////////////////////////////////////////////////
+ //
