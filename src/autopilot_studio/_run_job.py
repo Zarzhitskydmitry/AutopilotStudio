@@ -2,8 +2,8 @@
 
 import ctypes as c
 from ctypes import wintypes as w
-from subprocess import Popen
 from time import monotonic, sleep
+from typing import Protocol
 
 from ._win32 import _api, _kernel
 
@@ -16,6 +16,10 @@ _assign = _api(_kernel, "AssignProcessToJobObject", w.BOOL, w.HANDLE, w.HANDLE)
 _open = _api(_kernel, "OpenProcess", w.HANDLE, w.DWORD, w.BOOL, w.DWORD)
 _terminate = _api(_kernel, "TerminateJobObject", w.BOOL, w.HANDLE, w.UINT)
 _close = _api(_kernel, "CloseHandle", w.BOOL, w.HANDLE)
+
+
+class _Waitable(Protocol):
+    def wait(self, timeout: float | None = None) -> int: ...
 
 
 class _BasicLimit(c.Structure):
@@ -57,23 +61,27 @@ class _Accounting(c.Structure):
 
 
 class ProcessJob:
-    def __init__(self, pid: int) -> None:
+    def __init__(self, pid: int | None, *, single_process: bool = False) -> None:
         self._handle = _create(None, None)
         if not self._handle:
             raise c.WinError(c.get_last_error())
         try:
             limits = _ExtendedLimit()
             limits.basic.flags = 0x2000  # JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE
+            if single_process:
+                limits.basic.flags |= 0x8  # JOB_OBJECT_LIMIT_ACTIVE_PROCESS
+                limits.basic.active_limit = 1
             if not _set(self._handle, 9, c.byref(limits), c.sizeof(limits)):
                 raise c.WinError(c.get_last_error())
-            process = _open(0x101, False, pid)  # PROCESS_SET_QUOTA | PROCESS_TERMINATE
-            if not process:
-                raise c.WinError(c.get_last_error())
-            try:
-                if not _assign(self._handle, process):
+            if pid is not None:
+                process = _open(0x101, False, pid)  # PROCESS_SET_QUOTA | PROCESS_TERMINATE
+                if not process:
                     raise c.WinError(c.get_last_error())
-            finally:
-                _close(process)
+                try:
+                    if not _assign(self._handle, process):
+                        raise c.WinError(c.get_last_error())
+                finally:
+                    _close(process)
         except BaseException:
             self.close()
             raise
@@ -83,13 +91,19 @@ class ProcessJob:
             _close(self._handle)
             self._handle = None
 
+    @property
+    def handle(self) -> int:
+        if not self._handle:
+            raise RuntimeError("The process job is closed")
+        return int(self._handle)
+
     def active(self) -> int:
         info = _Accounting()
         if not _query(self._handle, 1, c.byref(info), c.sizeof(info), None):
             raise c.WinError(c.get_last_error())
         return int(info.active)
 
-    def cleanup(self, process: Popen[bytes], timeout: float) -> None:
+    def cleanup(self, process: _Waitable, timeout: float) -> None:
         deadline = monotonic() + timeout
         self.terminate()
         process.wait(timeout=max(0, deadline - monotonic()))
