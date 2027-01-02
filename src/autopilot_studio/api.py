@@ -63,6 +63,7 @@ from .pixels import (
     ProcessedImage,
 )
 from .project import ProjectChannel, sleep, sleep_async
+from .recovery import ErrorPolicy, RecoveryStep, StepContext, run_steps
 from .runtime import RunManager, RunSpec, checkpoint
 from .vision import SearchOptions, Template, TemplateMatch, TemplateMatcher
 from .watch import CaptureTarget, FrameWatcher, WaitOptions
@@ -88,6 +89,7 @@ __all__ = [
     "DesktopWindow",
     "Drag",
     "ErrorCode",
+    "ErrorPolicy",
     "FilterOptions",
     "FrameComparison",
     "FrameDescriptor",
@@ -122,6 +124,7 @@ __all__ = [
     "ProjectChannel",
     "ProjectId",
     "Rect",
+    "RecoveryStep",
     "RunError",
     "RunManager",
     "RunSpec",
@@ -129,6 +132,7 @@ __all__ = [
     "Scroll",
     "SearchOptions",
     "Studio",
+    "StepContext",
     "Template",
     "TemplateMatch",
     "TemplateMatcher",
@@ -144,6 +148,7 @@ __all__ = [
     "extract_number",
     "find_phrase",
     "parse_number",
+    "run_steps",
     "sleep",
     "sleep_async",
 ]

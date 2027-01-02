@@ -374,6 +374,7 @@ def _dispatch(manager: RunManager, request: ipc.Request) -> ipc.Success | ipc.Ac
                     "grants",
                     "desktop",
                     "grant_ttl",
+                    "run_timeout",
                 },
             )
             trust, trusted, user = _launch_trust(data)
@@ -405,6 +406,7 @@ def _dispatch(manager: RunManager, request: ipc.Request) -> ipc.Success | ipc.Ac
                         grants=parse_grants(data.get("grants", {})),
                         desktop=_desktop_grant(data.get("desktop", {})),
                         grant_ttl=_permission_ttl(data.get("grant_ttl")),
+                        run_timeout=_run_timeout(data.get("run_timeout")),
                     )
                 ),
             )

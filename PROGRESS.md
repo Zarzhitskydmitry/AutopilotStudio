@@ -1,9 +1,19 @@
 # AutoPilot Studio — прогресс разработки
 
 **Последнее обновление:** 02.01.2027
-**Текущий этап:** `SEC-03` завершена на Windows 10 x64 `19044.1288` и Windows 11 x64 `26300.10251`. Следующая задача этапа — `ERR-01`. Версия разработки — `0.1.0-dev`.
+**Текущий этап:** `ERR-01` завершена на Windows 10 x64 `19044.1288` и Windows 11 x64 `26300.10251`. Следующая задача этапа — `ERR-02`. Версия разработки — `0.1.0-dev`.
 **Репозиторий:** https://github.com/Zarzhitskydmitry/AutopilotStudio
-**Текущий статус ветки:** DOC-00 — DONE · 0.0.1. GIT-01, ARCH-01, SEC-00–SEC-03, QA-01, BENCH-00, WIN-01, WIN-02, INPUT-01, INPUT-02, CAP-01–CAP-04, VIS-01–VIS-02, OCR-01–OCR-02, RUN-01–RUN-03, API-01, GUI-01–GUI-04 и PROJ-01–PROJ-02 — DONE · 0.1.0-dev. Исполняемая версия приложения ещё не выпущена.
+**Текущий статус ветки:** DOC-00 — DONE · 0.0.1. GIT-01, ARCH-01, SEC-00–SEC-03, ERR-01, QA-01, BENCH-00, WIN-01, WIN-02, INPUT-01, INPUT-02, CAP-01–CAP-04, VIS-01–VIS-02, OCR-01–OCR-02, RUN-01–RUN-03, API-01, GUI-01–GUI-04 и PROJ-01–PROJ-02 — DONE · 0.1.0-dev. Исполняемая версия приложения ещё не выпущена.
+
+## 02.01.2027 — ERR-01 / DONE · 0.1.0-dev / err-01-recovery
+
+- Добавлены `run_steps` и `RecoveryStep` с политиками Stop, Pause, Retry, Skip, Restart, Fallback и Custom. Stop применяется по умолчанию. Суммарный лимит восстановления настраивается. Retry восстанавливает входное состояние шага, Restart восстанавливает JSON из последней контрольной точки в текущем рабочем процессе. Снимки хранятся в памяти и не отменяют внешние эффекты.
+- Повтор шагов и запасные действия требуют явного разрешения на идемпотентный повтор либо актуальной проверки внешнего состояния. Перед повтором необратимого действия проверка должна подтвердить отсутствие его эффекта. Отрицательная или неопределённая проверка блокирует повтор. Синтетическая регрессия подтверждает единственный эффект при частичном действии и ошибке ответа.
+- Тайм-ауты управляемого шага и сценария проверяются в `StepContext` и на границах вызовов. Pause видна через диспетчер и допускает обычное продолжение, Stop, отмену через `Event` и истечение времени. Внешний `--run-timeout` поддерживается и в `project run`, завершает заблокированный рабочий процесс через watchdog и закрывает приём запросов до обработки следующего сообщения.
+- Windows 10 Enterprise Evaluation x64 `19044.1288` через PowerShell Direct `artifacts/err-01/win10/host-run.ps1`. CPython 3.14.11 под временной обычной учётной записью из Users выполнил `test_recovery.py` и `test_runtime.py`. Прошли 24 теста за 11,300 с, включая все живые проверки с реальными Windows Job и IPC. Учётная запись, профиль и временный каталог удалены, сеанс закрыт. Журнал в `artifacts/err-01/win10/guest-1.log`.
+- Windows 11 Pro x64 `26300.10251`: `python -B -W error::ResourceWarning -W error::SyntaxWarning -m coverage run -m unittest discover -s tests -q` при `PYTHONPATH=src`, `RUN01_LIVE=1`, `RUN02_LOOPBACK=1`, `SEC01_LIVE=1`, `SEC02_LIVE=1`, `SEC03_LIVE=1` и `QT_QPA_PLATFORM=offscreen` выполнила 299 тестов без ошибок, включая 19 пропусков. Добавочный прогон `coverage run --append -m unittest discover -s tests -p test_restricted_dispatcher.py -q` с `SEC02_PRODUCT_LIVE=1` дал 8 успешных тестов. Затем `coverage run --append -m unittest discover -s tests -p test_recovery.py -q` дал 10 успешных тестов, включая новую проверку совпадения ID запроса отмены Pause и поведения при потере канала.
+- Итоговое покрытие 94,96%, `recovery.py` — 96,67%, `runtime.py` — 95,17%, `_script_worker.py` — 98,16%. Пройдены 45 критических порогов Windows CI, Ruff, mypy и импорт пакета. Собран wheel с `pip wheel --no-build-isolation --no-deps`, в отдельном окружении выполнен `run_steps` из установленного пакета. XML покрытия в `artifacts/err-01/coverage.xml`.
+- Применены incremental-implementation, debugging-and-error-recovery, ponytail и локальный Graphify 0.9.112. `graphify extract ./src --code-only --out artifacts/err-01 --force` при `GRAPHIFY_BACKEND=none` до и после правок. Итоговый граф включает 61 файл, 1413 узлов и 5327 связей. Сверена цепочка от публичного Python API до воркера и диспетчера. Отправка ветки требует одобрения.
 
 ## 02.01.2027 — SEC-03 / DONE · 0.1.0-dev / sec-03-permission-panel
 

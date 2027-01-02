@@ -7,7 +7,7 @@ import site
 import sys
 from io import BytesIO, TextIOWrapper
 from pathlib import Path
-from threading import Condition, Lock, Thread, current_thread, main_thread
+from threading import Condition, Event, Lock, Thread, current_thread, main_thread
 from typing import BinaryIO
 from uuid import UUID, uuid4
 
@@ -58,7 +58,9 @@ def project_request(name: str, data: ipc.JsonObject) -> ipc.JsonObject:
     return request(f"project.{name}", data)
 
 
-def request(name: str, data: ipc.JsonObject) -> ipc.JsonObject:
+def request(
+    name: str, data: ipc.JsonObject, *, pause_cancel: Event | None = None
+) -> ipc.JsonObject:
     checkpoint()
     request_id = uuid4()
     with _condition:
@@ -70,8 +72,22 @@ def request(name: str, data: ipc.JsonObject) -> ipc.JsonObject:
             _send(ipc.Request(request_id, name, data))
         except OSError as error:
             raise RunError(ErrorCode.TARGET_UNAVAILABLE, "Project connection was lost") from error
+
+        def replied() -> bool:
+            return _stopped or _responses[request_id] is not None
+
+        if pause_cancel is not None:
+            with _condition:
+                while not replied() and not pause_cancel.is_set():
+                    _condition.wait(0.05)
+                cancel_pause = not replied()
+            if cancel_pause:
+                try:
+                    _send(ipc.Request(request_id, "recovery.cancel-pause", {}))
+                except OSError as error:
+                    raise RunError(ErrorCode.CANCELLED, "Recovery pause cancelled") from error
         with _condition:
-            _condition.wait_for(lambda: _stopped or _responses[request_id] is not None)
+            _condition.wait_for(replied)
             reply = _responses[request_id]
             if reply is None:
                 raise _StopScript()

@@ -121,6 +121,7 @@ def main(argv: list[str]) -> int:
                 command.add_argument("--profile", default="default")
                 add_permission_arguments(command)
                 command.add_argument("--capture-output", action="store_true")
+                command.add_argument("--run-timeout", type=float)
                 command.add_argument("--namespace", default="runtime", help=argparse.SUPPRESS)
             case "lock":
                 command.add_argument("wheel", type=Path, nargs="*")
@@ -147,6 +148,8 @@ def main(argv: list[str]) -> int:
             data = import_archive(args.archive, args.root).manifest.wire()
         elif args.command == "run":
             permissions = permission_arguments(args)
+            if args.run_timeout is not None:
+                permissions["run_timeout"] = args.run_timeout
             with RuntimeClient(namespace=args.namespace) as client:
                 operation = client.call(
                     "start_project",

@@ -205,6 +205,10 @@ class ProjectTests(unittest.TestCase):
                     "capture_output": False,
                 },
             )
+            self.assertEqual(
+                cli.main(["project", "run", str(self.root), "--trust", "--run-timeout", "2.5"]), 0
+            )
+            self.assertEqual(client.call.call_args.args[1]["run_timeout"], 2.5)
             client.call.return_value = {}
             self.assertEqual(cli.main(["project", "run", str(self.root), "--trust"]), 1)
             environment.return_value.create.return_value = self.root / "test-python"

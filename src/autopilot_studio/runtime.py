@@ -128,6 +128,7 @@ class _Run:
     desktop_request: UUID | None = None
     emergency: bool = False
     debug_request: UUID | None = None
+    recovery_pause: tuple[UUID, float] | None = None
     diagnostic_data: ipc.JsonObject = field(default_factory=dict)
 
 
@@ -367,6 +368,12 @@ class RunManager:
             run = self._lookup(instance)
             if step not in STEPS or (step != "continue" and run.debug_request is None):
                 raise RunError(ErrorCode.INVALID_REQUEST, "Step requires a debugger stop")
+            if run.recovery_pause is not None:
+                operation = self._accept(instance)
+                request_id, _ = run.recovery_pause
+                self._end_recovery_pause(run, ipc.Success(request_id, {}))
+                self._finish(operation, run.failure)
+                return operation
             if run.debug_request is not None:
                 operation = self._accept(instance)
                 self._send_command(run, ipc.Success(run.debug_request, {"step": step}))
@@ -644,6 +651,7 @@ class RunManager:
 
     def _begin_stop(self, run: _Run, force: bool, *, notify: bool = True) -> None:
         run.forced |= force
+        run.recovery_pause = None
         if run.debug_request is not None:
             run.debug_request = None
             run.diagnostic_data = {}
@@ -740,6 +748,27 @@ class RunManager:
                 self._send_command(
                     run, ipc.Failure(accepted.request_id, OperationError(denied.code, str(denied)))
                 )
+        elif accepted.name == "recovery.pause":
+            duration = accepted.arguments.get("timeout")
+            if (
+                run.status.state != InstanceState.RUNNING
+                or isinstance(duration, bool)
+                or not isinstance(duration, (int, float))
+                or not 0 < duration <= TIMEOUT_MAX
+            ):
+                self._send_command(
+                    run,
+                    ipc.Failure(
+                        accepted.request_id,
+                        OperationError(ErrorCode.INVALID_REQUEST, "Recovery pause unavailable"),
+                    ),
+                )
+            else:
+                run.recovery_pause = accepted.request_id, monotonic() + duration
+                self._state(run, InstanceState.PAUSED)
+        elif accepted.name == "recovery.cancel-pause":
+            if run.recovery_pause is not None and run.recovery_pause[0] == accepted.request_id:
+                self._end_recovery_pause(run, ipc.Failure(accepted.request_id, _CANCELLED))
         elif accepted.name == "debug.hit" and run.spec.diagnostic == "debug":
             if run.status.state == InstanceState.RUNNING:
                 run.debug_request = accepted.request_id
@@ -764,6 +793,11 @@ class RunManager:
             self._begin_stop(run, False, notify=False)
         elif run.status.state != InstanceState.STOPPING:
             raise ipc.ProtocolError("Unexpected worker command")
+
+    def _end_recovery_pause(self, run: _Run, reply: ipc.Success | ipc.Failure) -> None:
+        run.recovery_pause = None
+        self._state(run, InstanceState.RUNNING)
+        self._send_command(run, reply)
 
     def _desktop_reply(self, run: _Run) -> None:
         if (
@@ -860,6 +894,15 @@ class RunManager:
                             ErrorCode.EXECUTION_TIMEOUT, "Worker readiness expired"
                         )
                         self._begin_stop(run, True)
+                    if (
+                        run.spec.run_timeout is not None
+                        and run.status.state not in (InstanceState.STARTING, InstanceState.STOPPING)
+                        and now - run.started >= run.spec.run_timeout
+                    ):
+                        run.failure = OperationError(
+                            ErrorCode.EXECUTION_TIMEOUT, "Script watchdog deadline expired"
+                        )
+                        self._begin_stop(run, True)
                     if run.status.state == InstanceState.STOPPING and (
                         run.forced or now >= run.deadline
                     ):
@@ -870,15 +913,17 @@ class RunManager:
                     if message is not None:
                         self._receive(run, session, message)
                     self._desktop_reply(run)
-                    if (
-                        run.spec.run_timeout is not None
-                        and run.status.state not in (InstanceState.STARTING, InstanceState.STOPPING)
-                        and now - run.started >= run.spec.run_timeout
-                    ):
-                        run.failure = OperationError(
-                            ErrorCode.EXECUTION_TIMEOUT, "Script watchdog deadline expired"
+                    if run.recovery_pause is not None and now >= run.recovery_pause[1]:
+                        request_id, _ = run.recovery_pause
+                        self._end_recovery_pause(
+                            run,
+                            ipc.Failure(
+                                request_id,
+                                OperationError(
+                                    ErrorCode.EXECUTION_TIMEOUT, "Recovery pause expired"
+                                ),
+                            ),
                         )
-                        self._begin_stop(run, True)
                     if run.control is not None and now >= run.control[2]:
                         self._finish(
                             run.control[1],
