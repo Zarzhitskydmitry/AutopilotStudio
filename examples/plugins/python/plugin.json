@@ -1,0 +1,13 @@
+{
+  "id": "example.python",
+  "version": "0.1.0",
+  "api": "1.0.0",
+  "runtime": "python",
+  "entry": "extension.py",
+  "operations": [
+    {"id": "describe", "kind": "function", "title": "Describe input", "help": "Returns the number of fields in the supplied JSON object."}
+  ],
+  "panels": [
+    {"id": "example", "title": "Python example", "help": "Local metadata and a pure data operation.", "operations": ["describe"]}
+  ]
+}

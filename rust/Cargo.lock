@@ -3,5 +3,16 @@
 version = 4
 
 [[package]]
+name = "autopilot-plugin-example"
+version = "0.1.0"
+dependencies = [
+ "autopilot-plugin-sdk",
+]
+
+[[package]]
+name = "autopilot-plugin-sdk"
+version = "1.0.0"
+
+[[package]]
 name = "autopilot-qa-smoke"
 version = "0.1.0"

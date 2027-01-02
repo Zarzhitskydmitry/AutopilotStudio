@@ -60,6 +60,21 @@ class ToolsTests(unittest.TestCase):
         self.assertEqual(window.help_panel.entries.count(), 0)
         self.assertEqual(window.help_panel.details.toPlainText(), "No matching entries")
 
+    def test_plugin_reference_displays_panel_metadata_without_loading_code(self):
+        from autopilot_studio._gui_help import HelpPanel
+
+        panel = HelpPanel(lambda: True)
+        self.addCleanup(panel.close)
+        example = (
+            Path(__file__).resolve().parents[1] / "examples" / "plugins" / "rust" / "plugin.json"
+        )
+        self.assertTrue(panel.load_plugin_help(example))
+        self.assertEqual(panel.entries.count(), 2)
+        panel.entries.setCurrentRow(1)
+        self.assertIn("example.rust.describe", panel.details.toPlainText())
+        self.assertFalse(panel.load_plugin_help(example.with_name("missing.json")))
+        self.assertIn("unavailable", panel.plugin_status.text())
+
     def test_insert_appends_to_python_and_keeps_a_data_file_intact(self):
         root = Path(self.enterContext(TemporaryDirectory()))
         path = root / "layout.ini"

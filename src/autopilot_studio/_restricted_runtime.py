@@ -66,7 +66,18 @@ class RestrictedRuntime:
             script = stream.read(_MAX_SCRIPT + 1)
         if len(script) > _MAX_SCRIPT:
             raise RunError(ErrorCode.INVALID_REQUEST, "Restricted script exceeds the 1 MiB limit")
+        self._prepare(root)
+        entry = root / "entry.py"
+        entry.write_bytes(script)
+        return entry
 
+    def stage_plugin(self, root: Path, payload: bytes, *, native: bool) -> None:
+        check_platform()
+        self._prepare(root)
+        entry = root / ("extension.dll" if native else "extension.py")
+        entry.write_bytes(payload)
+
+    def _prepare(self, root: Path) -> None:
         try:
             self._copy_runtime(root)
         except (OSError, ValueError, zipfile.BadZipFile, NotImplementedError) as error:
@@ -79,10 +90,7 @@ class RestrictedRuntime:
         for module in Path(__file__).parent.glob("*.py"):
             if module.is_file() and not module.is_symlink():
                 shutil.copyfile(module, package / module.name)
-        entry = root / "entry.py"
-        entry.write_bytes(script)
         (root / "python._pth").write_text("Lib\nDLLs\napp\n", encoding="ascii")
-        return entry
 
     def _copy_runtime(self, root: Path) -> None:
         digest = hashlib.sha256()

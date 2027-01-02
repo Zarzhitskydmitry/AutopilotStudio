@@ -82,6 +82,7 @@ def _parser() -> argparse.ArgumentParser:
     commands.add_parser("run", help="manage scripts through the local dispatcher")
     commands.add_parser("project", help="create and run local Python projects")
     commands.add_parser("security", help="manage Windows credentials")
+    commands.add_parser("plugin", help="inspect and test isolated developer plugins")
     return parser
 
 
@@ -194,6 +195,10 @@ def main(argv: list[str] | None = None) -> int:
         from ._security_cli import main as security_main
 
         return security_main(arguments[1:])
+    if arguments[:1] == ["plugin"]:
+        from ._plugin_cli import main as plugin_main
+
+        return plugin_main(arguments[1:])
     args = _parser().parse_args(arguments)
     try:
         result = _dispatch(args)

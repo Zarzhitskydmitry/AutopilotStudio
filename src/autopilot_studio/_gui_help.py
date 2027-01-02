@@ -1,18 +1,24 @@
 """Offline reference using the same operation catalog as the CLI."""
 
 from collections.abc import Callable
+from pathlib import Path
 
 from PySide6.QtCore import Qt
 from PySide6.QtWidgets import (
+    QFileDialog,
+    QLabel,
     QLineEdit,
     QListWidget,
     QPlainTextEdit,
+    QPushButton,
     QSplitter,
     QVBoxLayout,
     QWidget,
 )
 
 from .catalog import OperationInfo, operations
+from .contracts import RunError
+from .plugin_sdk import read_manifest
 
 _EXAMPLES = (
     (
@@ -50,15 +56,22 @@ class HelpPanel(QWidget):
         self.details = QPlainTextEdit()
         self.details.setReadOnly(True)
         self.documents: list[tuple[str, str]] = []
+        self.plugin_documents: tuple[tuple[str, str], ...] = ()
+        self.open_plugin = QPushButton()
+        self.plugin_status = QLabel()
+        self.plugin_status.setTextFormat(Qt.TextFormat.PlainText)
         splitter = QSplitter(Qt.Orientation.Horizontal)
         splitter.addWidget(self.entries)
         splitter.addWidget(self.details)
         splitter.setStretchFactor(1, 2)
         layout = QVBoxLayout(self)
         layout.addWidget(self.search)
+        layout.addWidget(self.open_plugin)
+        layout.addWidget(self.plugin_status)
         layout.addWidget(splitter)
         self.search.textChanged.connect(self._filter)
         self.entries.currentRowChanged.connect(self._show)
+        self.open_plugin.clicked.connect(self._choose_plugin)
         self.translate()
 
     def _format(self, item: OperationInfo) -> str:
@@ -92,6 +105,7 @@ class HelpPanel(QWidget):
         self.search.setAccessibleName(search)
         self.entries.setAccessibleName("Reference entries" if en else "Статьи справки")
         self.details.setAccessibleName("Reference details" if en else "Текст справки")
+        self.open_plugin.setText("Open plugin reference…" if en else "Открыть справку плагина…")
         self._filter()
 
     def _filter(self) -> None:
@@ -99,7 +113,11 @@ class HelpPanel(QWidget):
         active = self.entries.currentItem()
         previous = active.text() if active is not None else ""
         examples = [(en if self.english() else ru, source) for ru, en, source in _EXAMPLES]
-        documents = [*examples, *((item.name, self._format(item)) for item in self.catalog)]
+        documents = [
+            *examples,
+            *((item.name, self._format(item)) for item in self.catalog),
+            *self.plugin_documents,
+        ]
         self.documents = [
             (name, body)
             for name, body in documents
@@ -120,3 +138,24 @@ class HelpPanel(QWidget):
             else ("No matching entries" if self.english() else "Ничего не найдено")
         )
         self.details.setPlainText(text)
+
+    def _choose_plugin(self) -> None:
+        path, _ = QFileDialog.getOpenFileName(self, self.open_plugin.text(), "", "JSON (*.json)")
+        if path:
+            self.load_plugin_help(Path(path))
+
+    def load_plugin_help(self, path: Path) -> bool:
+        try:
+            manifest = read_manifest(path)
+        except OSError, ValueError, RecursionError, RunError:
+            self.plugin_status.setText(
+                "Plugin metadata is unavailable."
+                if self.english()
+                else "Не удалось прочитать метаданные плагина."
+            )
+            return False
+        self.plugin_status.setText(manifest.id)
+        self.plugin_documents = manifest.documentation()
+        self.search.setText(manifest.id)
+        self._filter()
+        return True

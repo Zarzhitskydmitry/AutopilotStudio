@@ -1,0 +1,14 @@
+{
+  "id": "example.rust",
+  "version": "0.1.0",
+  "api": "1.0.0",
+  "abi": 1,
+  "runtime": "rust",
+  "entry": "autopilot_plugin_example.dll",
+  "operations": [
+    {"id": "describe", "kind": "vision", "title": "Describe vision input", "help": "Returns the number of UTF-8 bytes in the vision adapter input object."}
+  ],
+  "panels": [
+    {"id": "example", "title": "Rust example", "help": "A native data adapter with a versioned C ABI.", "operations": ["describe"]}
+  ]
+}

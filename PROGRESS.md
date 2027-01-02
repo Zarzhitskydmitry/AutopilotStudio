@@ -1,9 +1,18 @@
 # AutoPilot Studio — прогресс разработки
 
 **Последнее обновление:** 02.01.2027
-**Текущий этап:** `PERF-02` завершена на Windows 10 x64 `19044.1288` и Windows 11 x64 `26300.10251`. Следующая задача по порядку плана — `PLUG-01`. Версия разработки — `0.1.0-dev`.
+**Текущий этап:** `PLUG-01` завершена на Windows 10 x64 `19044.1288` и Windows 11 x64 `26300.10251`. Следующая задача по порядку плана — `PLUG-02`. Версия разработки — `0.1.0-dev`.
 **Репозиторий:** https://github.com/Zarzhitskydmitry/AutopilotStudio
-**Текущий статус ветки:** DOC-00 — DONE · 0.0.1. GIT-01, ARCH-01, SEC-00–SEC-03, ERR-01–ERR-02, PERF-01–PERF-02, QA-01, BENCH-00, WIN-01, WIN-02, INPUT-01, INPUT-02, CAP-01–CAP-04, VIS-01–VIS-02, OCR-01–OCR-02, RUN-01–RUN-03, API-01, GUI-01–GUI-04 и PROJ-01–PROJ-02 — DONE · 0.1.0-dev. Исполняемая версия приложения ещё не выпущена.
+**Текущий статус ветки:** DOC-00 — DONE · 0.0.1. GIT-01, ARCH-01, SEC-00–SEC-03, ERR-01–ERR-02, PERF-01–PERF-02, QA-01, BENCH-00, WIN-01, WIN-02, INPUT-01, INPUT-02, CAP-01–CAP-04, VIS-01–VIS-02, OCR-01–OCR-02, RUN-01–RUN-03, API-01, GUI-01–GUI-04, PROJ-01–PROJ-02 и PLUG-01 — DONE · 0.1.0-dev. Исполняемая версия приложения ещё не выпущена.
+
+## 02.01.2027 — PLUG-01 / DONE · 0.1.0-dev / plug-01-isolated-sdk
+
+- Добавлены Plugin API `1.0.0`, Rust ABI `1`, шесть типов адаптеров, примеры Python и Rust, команды `plugin check/help/call` и просмотр описаний операций и панелей из JSON-манифеста в офлайн-справке. Справка читает только метаданные. [Контракт и команды сборки](examples/plugins/README.md).
+- Плагин по умолчанию отключён. Явное включение привязано к SHA-256 снимка манифеста и исполняемого файла. Каждый вызов работает в новом LPAC SEC-02 с проверенным CPython 3.14.11 и лимитами времени и памяти. Контракт принимает пустой список разрешений, а отзыв допуска отменяет активный вызов. Управление установленными плагинами и их разрешениями запланировано в PLUG-02.
+- Windows 10 Enterprise Evaluation x64 `19044.1288`, временная стандартная локальная учётная запись. Через PowerShell Direct выполнены `unittest discover -s tests -p test_plugins.py -v` с `PLUG01_LIVE=1` и `test_gui_tools.py` с фильтром `plugin_reference` и `QT_QPA_PLATFORM=windows`. Прошли 8 тестов без пропусков. Подтверждены запуск обоих примеров, отказы доступа к внешнему файлу и запуска дочернего процесса для обоих языков, отказ сетевого соединения для Python, обработка несовместимости, отключения, аварии и тайм-аута. Учётная запись, профиль и гостевой тестовый каталог удалены. Журнал `artifacts/plug-01/win10/guest-1.log`.
+- Windows 11 Pro x64 `26300.10251`: `coverage run -m unittest discover -s tests -q` дала 335 тестов без ошибок, включая 24 пропуска сценариев, требующих отдельных флагов интеграции или интерактивного сеанса. Дополнительно прошли 9 тестов `test_plugins.py` с `PLUG01_LIVE=1`, 8 продуктовых тестов LPAC SEC-02 и проверка справки. В CLI проверены `check`, `help` и реальные `call` обоих примеров. Итоговое покрытие Python **94,46%**, выполнены все 45 критических порогов Windows CI. Журнал и XML в `artifacts/plug-01`.
+- Ruff, mypy и импорт пакета прошли. Собран wheel с `pip wheel --no-build-isolation --no-deps`, внутри проверены модули SDK, реестра, CLI и рабочего процесса. Rust проверен через `cargo fmt`, Clippy с `--all-targets --all-features -D warnings` и `cargo llvm-cov --workspace --fail-under-lines 90 --fail-under-file-lines 95`. Использована цель `x86_64-pc-windows-gnullvm`. Прошли 3 теста Rust, покрытие по строкам **97,92%** для workspace и **96,23%** для SDK.
+- Применены incremental-implementation, security-and-hardening, ponytail и локальный Graphify 0.9.112. `graphify extract ./src --code-only --out artifacts/plug-01 --force` при `GRAPHIFY_BACKEND=none` выполнена до и после правок. Итоговый граф включает 71 файл, 1591 узел и 6063 связи. Сверены зависимости CLI и справки от SDK и путь вызова через реестр, проверенный рантайм, LPAC и IPC. Изменения остаются в локальной ветке до одобрения отправки.
 
 ## 02.01.2027 — PERF-02 / DONE · 0.1.0-dev / perf-02-task-benchmark
 

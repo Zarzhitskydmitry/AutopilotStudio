@@ -41,6 +41,8 @@ $wheel = Get-ChildItem dist/autopilot_studio-*.whl
 
 ## Rust
 
+Для PLUG-01 выполните `cargo fmt --manifest-path rust/Cargo.toml --all -- --check` и `cargo test --manifest-path rust/Cargo.toml --workspace --locked --offline`. Сборка DLL приведена в [документации SDK](examples/plugins/README.md). Для проверки отрицательных сценариев соберите вторую копию примера с `--features isolation-probe`.
+
 Для конфигурации CI установите Rust через [rustup](https://rustup.rs/) для `x86_64-pc-windows-msvc` с линкером и SDK из Visual Studio Build Tools. Версию и компоненты Rust выбирает `rust-toolchain.toml`. Добавьте [cargo-llvm-cov 0.9.4](https://github.com/taiki-e/cargo-llvm-cov/releases/tag/v0.9.4) в PATH. Контрольная сумма Windows x64 архива указана в workflow.
 
 ```powershell
@@ -61,6 +63,8 @@ try {
 `autopilot-qa-smoke` — неопубликуемый тестовый crate без сторонних библиотек. Он проверяет сборку и чтение размера IPC-кадра по общей синтетической [фикстуре](tests/fixtures/ipc_hello_v1.hex). Python отдельно разбирает весь кадр через штатный IPC-кодек. Замеры Rust относятся к этому каркасу. Первый нативный компонент продукта входит в `RUST-01`.
 
 ## Трассировка и пороги
+
+На обеих Windows запустите `python -B -m unittest discover -s tests -p test_plugins.py -v` при `PYTHONPATH=src`. Для реального LPAC задайте `PLUG01_LIVE=1`, `PLUG01_DLL` с путём к обычному DLL и `PLUG01_PROBE_DLL` с путём к DLL с `isolation-probe`. Настройте проверенный CPython через `AUTOPILOT_RESTRICTED_RUNTIME` и `AUTOPILOT_RESTRICTED_RUNTIME_SHA256`. Набор проверяет версии, режим по умолчанию, отключение, результат примеров, запрет прямых операций с синтетическим файлом и запуском процесса, отказ сети, падение и тайм-аут. Для справки запустите `test_gui_tools.py` с фильтром `-k plugin_reference`.
 
 Колонки «SPEC» и «Критерии приёмки» в [PLAN.md](PLAN.md) связывают все 75 ID спецификации с запланированными сценариями. По мере реализации добавляйте ссылки на исполняемые проверки соответствующей задачи. Для кода текущего каркаса связь такая:
 
