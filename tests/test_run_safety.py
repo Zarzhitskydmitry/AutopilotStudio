@@ -17,6 +17,7 @@ from uuid import uuid4
 
 from autopilot_studio import ipc
 from autopilot_studio._desktop_broker import DesktopBroker, DesktopGrant, DesktopOwner
+from autopilot_studio.capture import CaptureMethod
 from autopilot_studio.contracts import (
     CoordinateOrigin,
     CoordinateSpace,
@@ -38,6 +39,7 @@ from autopilot_studio.contracts import (
 from autopilot_studio.desktop import ManagedDesktop, _action_data, _decode_action
 from autopilot_studio.dispatcher import RuntimeClient
 from autopilot_studio.input_queue import InputTicket
+from autopilot_studio.performance import MIB, PROFILES
 from autopilot_studio.runtime import RunError, RunManager, RunSpec
 from autopilot_studio.windows import WindowError
 
@@ -166,7 +168,7 @@ class DesktopContracts(unittest.TestCase):
             patch("autopilot_studio._desktop_broker.CaptureService") as capture_factory,
             patch("autopilot_studio._desktop_broker.InputQueue") as queue_factory,
         ):
-            broker = DesktopBroker(Mock())
+            broker = DesktopBroker(Mock(), limits=PROFILES["eco"])
             self.addCleanup(broker.close)
             windows = window_factory.return_value
             capture = capture_factory.return_value
@@ -197,6 +199,13 @@ class DesktopContracts(unittest.TestCase):
             with self.assertRaises(RunError):
                 call("capture", {**selected, "timeout": 1}, other, peer)
             frame = call("capture", {**selected, "timeout": 1})
+            capture_factory.assert_called_once_with(
+                windows,
+                method=CaptureMethod.GDI,
+                total_bytes=64 * MIB,
+                owner_bytes=24 * MIB,
+                max_fps=12,
+            )
             self.assertEqual(frame["id"], str(frame_id))
             with self.assertRaises(RunError):
                 call("release", {"id": str(frame_id)}, other, peer)

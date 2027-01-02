@@ -1,9 +1,18 @@
 # AutoPilot Studio — прогресс разработки
 
 **Последнее обновление:** 02.01.2027
-**Текущий этап:** `ERR-02` завершена на Windows 10 x64 `19044.1288` и Windows 11 x64 `26300.10251`. Следующая задача этапа — `PERF-01`. Версия разработки — `0.1.0-dev`.
+**Текущий этап:** `PERF-01` завершена на Windows 10 x64 `19044.1288` и Windows 11 x64 `26300.10251`. Следующая задача этапа — `PERF-02`. Версия разработки — `0.1.0-dev`.
 **Репозиторий:** https://github.com/Zarzhitskydmitry/AutopilotStudio
-**Текущий статус ветки:** DOC-00 — DONE · 0.0.1. GIT-01, ARCH-01, SEC-00–SEC-03, ERR-01–ERR-02, QA-01, BENCH-00, WIN-01, WIN-02, INPUT-01, INPUT-02, CAP-01–CAP-04, VIS-01–VIS-02, OCR-01–OCR-02, RUN-01–RUN-03, API-01, GUI-01–GUI-04 и PROJ-01–PROJ-02 — DONE · 0.1.0-dev. Исполняемая версия приложения ещё не выпущена.
+**Текущий статус ветки:** DOC-00 — DONE · 0.0.1. GIT-01, ARCH-01, SEC-00–SEC-03, ERR-01–ERR-02, PERF-01, QA-01, BENCH-00, WIN-01, WIN-02, INPUT-01, INPUT-02, CAP-01–CAP-04, VIS-01–VIS-02, OCR-01–OCR-02, RUN-01–RUN-03, API-01, GUI-01–GUI-04 и PROJ-01–PROJ-02 — DONE · 0.1.0-dev. Исполняемая версия приложения ещё не выпущена.
+
+## 02.01.2027 — PERF-01 / DONE · 0.1.0-dev / perf-01-resource-profiles
+
+- Панель «Производительность» и `autopilot run performance` показывают CPU, доступные логические ядра, RAM, обнаруженные GPU, VRAM и нагрузку по счётчикам PDH. Для выбранного экземпляра показываются CPU, RAM и GPU основного процесса. Недоступные данные возвращаются как `null`.
+- Добавлены экономичный, сбалансированный, максимальный и адаптивный профили с ручными пределами FPS и кеша брокера, параллелизма, интервала мониторинга, GPU-захвата и потоков Tesseract/OpenMP. Настройки сохраняются между запусками диспетчера. Лимиты CPU и выделенной памяти применяются к дереву процессов экземпляра через Windows Job Object. При приёмке скрипт получил `MemoryError` при превышении лимита, а диспетчер отказал в запуске сверх установленного параллелизма.
+- Windows 10 Enterprise Evaluation x64 `19044.1288`, CPython 3.14.11, обычная временная учётная запись Users. Через PowerShell Direct выполнены 32 теста без ошибок с 3 пропусками интерактивных сценариев ввода RUN-03. В нативном Qt проверены мониторинг, применение профиля и ручного FPS. На стенде обнаружены 8 доступных логических ядер и RAM, список аппаратных GPU пуст, загрузка GPU возвращается как `null`. Удалены временная учётная запись, её профиль и тестовый каталог, сеанс завершён. Журнал в `artifacts/perf-01/win10/guest-1.log`.
+- Windows 11 Pro x64 `26300.10251`: пройдены 2 нативных теста `test_gui_performance.py` при `PERF01_LIVE=1` и `QT_QPA_PLATFORM=windows`. DXGI обнаружил AMD Radeon RX 7800 XT и AMD Radeon Graphics, PDH вернул действительные значения. Регрессия для Microsoft Basic Render Driver прошла на обеих системах. [Реестр багов, BUG-018](BUGS.md).
+- Последовательная команда `python -B -W error::ResourceWarning -W error::SyntaxWarning -m coverage run -m unittest discover -s tests -q` на Windows 11 при `PYTHONPATH=src`, `RUN01_LIVE=1`, `RUN02_LOOPBACK=1`, `SEC01_LIVE=1`, `SEC02_LIVE=1`, `SEC03_LIVE=1`, `PERF01_LIVE=1` и `QT_QPA_PLATFORM=offscreen` дала 318 тестов без ошибок, включая 20 пропусков. Предыдущий прогон при параллельной работе GUI остановился на ожидании максимизации тестового окна. Добавочные прогоны дали 8 успешных тестов продуктового LPAC и 1 успешный тест очистки счётчиков при недоступном поставщике PDH. Итоговое покрытие **94,64%**, диагностика Windows **95,71%**, пройдены все 45 критических порогов. XML в `artifacts/perf-01/coverage.xml`.
+- Ruff, mypy и импорт пакета прошли. Собран wheel с `pip wheel --no-build-isolation --no-deps`, наличие модулей диагностики и панели подтверждено в архиве. Применены performance-optimization, incremental-implementation, ponytail и локальный Graphify 0.9.112. `graphify extract ./src --code-only --out artifacts/perf-01 --force` при `GRAPHIFY_BACKEND=none` до и после изменений. Итоговый граф включает 65 файлов, 1499 узлов и 5644 связи. Сверена цепочка от панели и CLI до диспетчера, Job Object и брокера захвата.
 
 ## 02.01.2027 — ERR-02 / DONE · 0.1.0-dev / err-02-error-panel
 

@@ -20,6 +20,7 @@ from ._diagnostics import diagnostic_options
 from ._permissions import TrustMode, authorize_launch, grant_lifetime
 from ._project_state import parse_grants
 from .contracts import ErrorCode, InstanceId, InstanceState, OperationError, OperationId, ProjectId
+from .performance import LIMITS, PROFILES, ResourceLimits, adaptive_profile, resource_limits
 from .runtime import RunError, RunManager, RunSpec, _timeout, status_fields
 from .windows import WindowError
 
@@ -358,6 +359,13 @@ def _is_pending(manager: RunManager, key: OperationId) -> bool:
 def _dispatch(manager: RunManager, request: ipc.Request) -> ipc.Success | ipc.Accepted:
     name, data, request_id = request.name, request.arguments, request.request_id
     match name:
+        case "performance":
+            _fields(data, set())
+            return ipc.Success(request_id, manager.performance())
+        case "performance.configure":
+            return ipc.Success(
+                request_id, manager.set_performance(resource_limits(ResourceLimits(), data))
+            )
         case "start_project":
             from .projects import Project
 
@@ -375,6 +383,8 @@ def _dispatch(manager: RunManager, request: ipc.Request) -> ipc.Success | ipc.Ac
                     "desktop",
                     "grant_ttl",
                     "run_timeout",
+                    "cpu_percent",
+                    "ram_mib",
                 },
             )
             trust, trusted, user = _launch_trust(data)
@@ -407,6 +417,8 @@ def _dispatch(manager: RunManager, request: ipc.Request) -> ipc.Success | ipc.Ac
                         desktop=_desktop_grant(data.get("desktop", {})),
                         grant_ttl=_permission_ttl(data.get("grant_ttl")),
                         run_timeout=_run_timeout(data.get("run_timeout")),
+                        cpu_percent=_resource_cap(data, "cpu_percent"),
+                        ram_mib=_resource_cap(data, "ram_mib"),
                     )
                 ),
             )
@@ -421,6 +433,8 @@ def _dispatch(manager: RunManager, request: ipc.Request) -> ipc.Success | ipc.Ac
                     "grants",
                     "desktop",
                     "run_timeout",
+                    "cpu_percent",
+                    "ram_mib",
                     "diagnostic",
                     "breakpoints",
                     "trust_mode",
@@ -450,6 +464,8 @@ def _dispatch(manager: RunManager, request: ipc.Request) -> ipc.Success | ipc.Ac
                     trust_mode=trust,
                     confirm_user=user,
                     grant_ttl=_permission_ttl(data.get("grant_ttl")),
+                    cpu_percent=_resource_cap(data, "cpu_percent"),
+                    ram_mib=_resource_cap(data, "ram_mib"),
                 )
             )
             return ipc.Accepted(request_id, operation)
@@ -615,6 +631,13 @@ def _run_timeout(value: ipc.JsonValue) -> float | None:
     return value
 
 
+def _resource_cap(data: ipc.JsonObject, key: str) -> int:
+    value = data.get(key, 0)
+    if type(value) is not int:
+        raise ValueError(f"Invalid resource limit: {key}")
+    return value
+
+
 def _permission_ttl(value: ipc.JsonValue) -> float | None:
     if value is not None and type(value) not in (int, float):
         raise ValueError("Invalid permission lifetime")
@@ -720,7 +743,15 @@ def main(argv: list[str] | None = None) -> int:
     )
     start.add_argument("--arg", action="append", default=[])
     start.add_argument("--run-timeout", type=float)
+    start.add_argument("--cpu-percent", type=int)
+    start.add_argument("--ram-mib", type=int)
     commands.add_parser("snapshot")
+    commands.add_parser("performance")
+    configure = commands.add_parser("performance-configure")
+    configure.add_argument("--profile", default="balanced", choices=(*PROFILES, "adaptive"))
+    for name in LIMITS:
+        configure.add_argument(f"--{name.replace('_', '-')}", type=int)
+    configure.add_argument("--gpu", action=argparse.BooleanOptionalAction)
     commands.add_parser("emergency-stop")
     commands.add_parser("allow-launch").add_argument(
         "--confirm", action="store_true", required=True
@@ -760,20 +791,57 @@ def main(argv: list[str] | None = None) -> int:
             }
             if arguments.run_timeout is not None:
                 data["run_timeout"] = arguments.run_timeout
+            data.update(
+                {
+                    name: getattr(arguments, name)
+                    for name in ("cpu_percent", "ram_mib")
+                    if getattr(arguments, name) is not None
+                }
+            )
         elif arguments.command == "allow-launch":
             data["confirm"] = arguments.confirm
         elif arguments.command in ("get_operation", "cancel_operation"):
             data["operation_id"] = str(arguments.operation_id)
         elif arguments.command == "events":
             data = {"dispatcher_id": str(arguments.dispatcher_id), "after": arguments.after}
-        elif arguments.command not in ("snapshot", "emergency-stop"):
+        elif arguments.command not in (
+            "snapshot",
+            "emergency-stop",
+            "performance",
+            "performance-configure",
+        ):
             data["instance_id"] = str(arguments.instance_id)
             if arguments.command == "stop":
                 data["force"] = arguments.force
         with RuntimeClient(
             namespace=arguments.namespace, emergency=arguments.command == "emergency-stop"
         ) as client:
-            result = client.call(arguments.command, data)
+            if arguments.command == "performance-configure":
+                base = PROFILES.get(arguments.profile)
+                if base is None:
+                    status = client.call("performance")
+                    hardware = status.get("hardware") if isinstance(status, dict) else None
+                    hardware = hardware if isinstance(hardware, dict) else {}
+                    cores, memory, gpus = (
+                        hardware.get(key) for key in ("cores", "available", "adapters")
+                    )
+                    base = adaptive_profile(
+                        cores if type(cores) is int else None,
+                        memory if type(memory) is int else None,
+                        bool(gpus) if isinstance(gpus, list) else None,
+                    )
+                overrides = {
+                    name: getattr(arguments, name)
+                    for name in (*LIMITS, "gpu")
+                    if getattr(arguments, name) is not None
+                }
+                data = resource_limits(base, overrides).wire()
+            operation = (
+                "performance.configure"
+                if arguments.command == "performance-configure"
+                else arguments.command
+            )
+            result = client.call(operation, data)
         print(json.dumps({"operation_id": str(result)} if isinstance(result, UUID) else result))
         return 0
     except (OSError, ValueError, RunError, WindowError) as error:

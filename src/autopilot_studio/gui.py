@@ -37,6 +37,7 @@ from ._gui_diagnostics import DiagnosticViews
 from ._gui_editor import PythonEditor
 from ._gui_errors import ErrorPanel
 from ._gui_help import HelpPanel
+from ._gui_performance import PerformancePanel
 from ._gui_permissions import PermissionPanel
 from ._gui_runtime import RunPanel
 from ._gui_tools import ToolsPanel
@@ -58,6 +59,7 @@ _PANELS = {
     "journal": (_AREA.BottomDockWidgetArea, True),
     "permissions": (_AREA.BottomDockWidgetArea, True),
     "errors": (_AREA.BottomDockWidgetArea, True),
+    "performance": (_AREA.BottomDockWidgetArea, True),
     "debugger": (_AREA.RightDockWidgetArea, False),
     "profiler": (_AREA.BottomDockWidgetArea, False),
     "diagnostics": (_AREA.BottomDockWidgetArea, False),
@@ -85,6 +87,7 @@ _TEXT = {
     "journal": ("Журнал", "Journal"),
     "permissions": ("Разрешения", "Permissions"),
     "errors": ("Ошибки", "Errors"),
+    "performance": ("Производительность", "Performance"),
     "error_stack": ("Стек и переменные ошибки", "Error stack and variables"),
     "error_notice": (
         "Новые ошибки запуска: {}. Откройте панель «Ошибки».",
@@ -328,6 +331,10 @@ class Workspace(QMainWindow):
         self._build_navigation()
         self.tools = ToolsPanel(lambda: self.language == "en", self._insert_tool_code)
         self.errors = ErrorPanel(self.runtime, self.tools.selected_candidate, self._confirm)
+        self.performance = PerformancePanel(
+            namespace, lambda: self.language, self.runtime.selected_id
+        )
+        self.runtime.buttons["performance"].clicked.connect(partial(self._show_dock, "performance"))
         self.errors.notice.connect(lambda message: self.statusBar().showMessage(message, 12000))
         self.errors.journal.clicked.connect(partial(self._show_dock, "journal"))
         self.runtime.buttons["errors"].clicked.connect(self._show_errors)
@@ -378,6 +385,10 @@ class Workspace(QMainWindow):
             elif key == "errors":
                 self.dock_labels[key].hide()
                 layout.addWidget(self.errors)
+            elif key == "performance":
+                self.dock_labels[key].hide()
+                layout.addWidget(self.performance)
+                dock.visibilityChanged.connect(self.performance.visible)
             elif key in ("debugger", "profiler"):
                 self.dock_labels[key].hide()
                 layout.addWidget(getattr(self.diagnostic_views, key))
@@ -493,6 +504,7 @@ class Workspace(QMainWindow):
         self.runtime.translate()
         self.permissions.translate()
         self.errors.translate()
+        self.performance.translate()
         self.diagnostic_views.translate()
         self.tools.translate()
         self.help_panel.translate()
@@ -1116,6 +1128,7 @@ class Workspace(QMainWindow):
         self.tabifyDockWidget(self.docks["runs"], self.docks["journal"])
         self.tabifyDockWidget(self.docks["runs"], self.docks["permissions"])
         self.tabifyDockWidget(self.docks["runs"], self.docks["errors"])
+        self.tabifyDockWidget(self.docks["runs"], self.docks["performance"])
         if self.mode == "advanced":
             self.tabifyDockWidget(self.docks["target"], self.docks["debugger"])
             for key in ("profiler", "diagnostics"):
@@ -1145,6 +1158,7 @@ class Workspace(QMainWindow):
             return
         self.runtime.shutdown()
         self.errors.shutdown()
+        self.performance.shutdown()
         self.tools.shutdown()
         for editor in tuple(self.open_documents):
             self._remove_document(editor)

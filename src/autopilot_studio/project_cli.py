@@ -122,6 +122,8 @@ def main(argv: list[str]) -> int:
                 add_permission_arguments(command)
                 command.add_argument("--capture-output", action="store_true")
                 command.add_argument("--run-timeout", type=float)
+                command.add_argument("--cpu-percent", type=int)
+                command.add_argument("--ram-mib", type=int)
                 command.add_argument("--namespace", default="runtime", help=argparse.SUPPRESS)
             case "lock":
                 command.add_argument("wheel", type=Path, nargs="*")
@@ -150,6 +152,13 @@ def main(argv: list[str]) -> int:
             permissions = permission_arguments(args)
             if args.run_timeout is not None:
                 permissions["run_timeout"] = args.run_timeout
+            permissions.update(
+                {
+                    name: getattr(args, name)
+                    for name in ("cpu_percent", "ram_mib")
+                    if getattr(args, name) is not None
+                }
+            )
             with RuntimeClient(namespace=args.namespace) as client:
                 operation = client.call(
                     "start_project",

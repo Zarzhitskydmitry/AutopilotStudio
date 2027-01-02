@@ -103,6 +103,20 @@ class ProcessJob:
             raise c.WinError(c.get_last_error())
         return int(info.active)
 
+    def limit(self, cpu_percent: int, memory_bytes: int) -> None:
+        if memory_bytes:
+            limits = _ExtendedLimit()
+            if not _query(self._handle, 9, c.byref(limits), c.sizeof(limits), None):
+                raise c.WinError(c.get_last_error())
+            limits.basic.flags |= 0x200  # JOB_OBJECT_LIMIT_JOB_MEMORY
+            limits.job_memory = memory_bytes
+            if not _set(self._handle, 9, c.byref(limits), c.sizeof(limits)):
+                raise c.WinError(c.get_last_error())
+        if cpu_percent:
+            rate = (w.DWORD * 2)(0x1 | 0x4, cpu_percent * 100)
+            if not _set(self._handle, 15, c.byref(rate), c.sizeof(rate)):
+                raise c.WinError(c.get_last_error())
+
     def cleanup(self, process: _Waitable, timeout: float) -> None:
         deadline = monotonic() + timeout
         self.terminate()

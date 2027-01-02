@@ -1,5 +1,6 @@
 """Local dispatcher state and supervision of isolated script processes."""
 
+import json
 import math
 import os
 import re
@@ -44,10 +45,12 @@ from .contracts import (
 from .contracts import RunError as RunError
 from .input import ActiveInputAdapter
 from .input_queue import InputTicket
+from .performance import MIB, ResourceLimits, resource_limits
 from .windows import WindowError
 
 if TYPE_CHECKING:
     from ._appcontainer_win32 import Container, RestrictedProcess
+    from ._performance_win32 import HardwareMonitor
 
 _TERMINAL = (InstanceState.STOPPED, InstanceState.FAILED)
 _ROOT = str(Path(__file__).resolve().parents[1])
@@ -74,6 +77,8 @@ class RunSpec:
     confirm_user: bool = False
     grant_ttl: float | None = None
     credentials: tuple[SecretAddress, ...] = ()
+    cpu_percent: int = 0
+    ram_mib: int = 0
 
 
 @dataclass(frozen=True, slots=True)
@@ -164,7 +169,13 @@ class RunManager:
         self._control_timeout = control_timeout
         self._stop_grace = stop_grace
         self._cleanup_timeout = cleanup_timeout
-        self._max_active = max_active
+        self._performance_path = (
+            safety_path.with_suffix(".performance.json") if safety_path else None
+        )
+        self._limits = self._load_performance(ResourceLimits(runs=max_active))
+        self._max_active = self._limits.runs
+        self._monitor: HardwareMonitor | None = None
+        self._last_sample: tuple[float, ipc.JsonObject] = (0, {})
         self._condition = Condition()
         self._runs: dict[InstanceId, _Run] = {}
         self._history: deque[InstanceId] = deque()
@@ -183,6 +194,16 @@ class RunManager:
         self._emergency: OperationId | None = None
         self._emergency_input: InputTicket | None = None
         self._cleanup_failed = False
+
+    def _load_performance(self, default: ResourceLimits) -> ResourceLimits:
+        if self._performance_path is None:
+            return default
+        try:
+            with self._performance_path.open("rb") as stream:
+                overrides = json.loads(stream.read(4096))
+            return resource_limits(default, overrides) if isinstance(overrides, dict) else default
+        except OSError, ValueError:
+            return default
 
     def _load_safety(self) -> tuple[bool, bool]:
         if self._safety_path is None:
@@ -214,6 +235,7 @@ class RunManager:
         self.close()
 
     def start(self, spec: RunSpec) -> OperationId:
+        resource_limits(self._limits, {"cpu_percent": spec.cpu_percent, "ram_mib": spec.ram_mib})
         trust = authorize_launch(
             spec.trust_mode,
             spec.confirm_user if spec.trust_mode == TrustMode.USER else spec.trusted,
@@ -574,6 +596,45 @@ class RunManager:
             )
         if self._broker is not None:
             self._broker.close()
+        if self._monitor is not None:
+            self._monitor.close()
+
+    def set_performance(self, limits: ResourceLimits) -> ipc.JsonObject:
+        with self._condition:
+            if self._closed or self._active() or self._blocked or self._cleanup_failed:
+                raise RunError(
+                    ErrorCode.INVALID_REQUEST, "Resource settings require an idle dispatcher"
+                )
+            if limits != self._limits and self._broker is not None:
+                broker, self._broker = self._broker, None
+                broker.close()
+            if self._performance_path is not None:
+                from ._safety_state import write_state
+
+                write_state(self._performance_path, json.dumps(limits.wire()).encode("utf-8"))
+            self._limits = limits
+            self._max_active = limits.runs
+            self._last_sample = (0, {})
+            return limits.wire()
+
+    def performance(self) -> ipc.JsonObject:
+        from ._performance_win32 import HardwareMonitor
+
+        with self._condition:
+            if self._closed:
+                raise RunError(ErrorCode.CANCELLED, "Dispatcher is closing")
+            sampled, metrics = self._last_sample
+            if monotonic() - sampled >= self._limits.monitor_ms / 1000 or not metrics:
+                if self._monitor is None:
+                    self._monitor = HardwareMonitor()
+                pids = {
+                    str(instance): run.process.pid
+                    for instance, run in self._runs.items()
+                    if run.process is not None and run.status.state not in _TERMINAL
+                }
+                metrics = self._monitor.read(pids)
+                self._last_sample = monotonic(), metrics
+            return {"limits": self._limits.wire(), "hardware": metrics, "active": self._active()}
 
     def _active(self) -> int:
         return sum(run.status.state not in _TERMINAL for run in self._runs.values())
@@ -748,7 +809,7 @@ class RunManager:
                         ErrorCode.QUEUE_FULL, "One desktop request per script is allowed"
                     )
                 if self._broker is None:
-                    self._broker = DesktopBroker(self._desktop_adapter)
+                    self._broker = DesktopBroker(self._desktop_adapter, limits=self._limits)
                 self._broker.submit(
                     run.status.instance_id, run.desktop, accepted.name[8:], accepted.arguments
                 )
@@ -874,15 +935,31 @@ class RunManager:
                     )
                     process = restricted
             else:
+                environment = (
+                    dict(run.spec.environment) if run.spec.environment is not None else None
+                )
+                if self._limits.ocr_threads:
+                    if environment is None:
+                        environment = dict(os.environ)
+                    environment["OMP_THREAD_LIMIT"] = str(self._limits.ocr_threads)
                 process = subprocess.Popen(
                     [str(run.spec.interpreter or sys.executable), *bootstrap, _ROOT],
                     stdin=subprocess.PIPE,
                     stdout=subprocess.PIPE,
                     stderr=subprocess.PIPE if run.spec.capture_output else subprocess.DEVNULL,
                     creationflags=subprocess.CREATE_NO_WINDOW,
-                    env=dict(run.spec.environment) if run.spec.environment is not None else None,
+                    env=environment,
                 )
                 job = ProcessJob(process.pid)
+            cpu = min(filter(None, (self._limits.cpu_percent, run.spec.cpu_percent)), default=0)
+            memory = min(filter(None, (self._limits.ram_mib, run.spec.ram_mib)), default=0)
+            try:
+                if cpu or memory:
+                    job.limit(cpu, memory * MIB)
+            except OSError as error:
+                raise RunError(
+                    ErrorCode.UNSUPPORTED, "Windows could not apply the requested job limits"
+                ) from error
             with self._condition:
                 run.process = process
             reader = Thread(

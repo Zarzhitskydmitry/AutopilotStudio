@@ -138,6 +138,7 @@ class RunPanel(QWidget):
                 "refresh",
                 "permissions",
                 "errors",
+                "performance",
                 "emergency",
                 "allow_launch",
             )
@@ -173,7 +174,15 @@ class RunPanel(QWidget):
             top.addWidget(widget)
         top.addStretch()
         for index, name in enumerate(
-            (*_COMMANDS, "refresh", "permissions", "errors", "emergency", "allow_launch")
+            (
+                *_COMMANDS,
+                "refresh",
+                "permissions",
+                "errors",
+                "performance",
+                "emergency",
+                "allow_launch",
+            )
         ):
             controls.addWidget(self.buttons[name], index // 3, index % 3)
         controls.setColumnStretch(3, 1)

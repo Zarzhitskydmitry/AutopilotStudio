@@ -27,6 +27,7 @@ from .contracts import (
 from .desktop import _decode_action, _number
 from .input import ActiveInputAdapter, InputController
 from .input_queue import InputQueue, InputTicket
+from .performance import MIB, ResourceLimits
 from .windows import WindowError, WindowManager
 
 type ClientArea = tuple[int, int, int, int]
@@ -105,14 +106,20 @@ class DesktopOwner:
 
 
 class DesktopBroker:
-    def __init__(self, adapter: ActiveInputAdapter | None = None) -> None:
+    def __init__(
+        self,
+        adapter: ActiveInputAdapter | None = None,
+        *,
+        limits: ResourceLimits = ResourceLimits(),
+    ) -> None:
         self.windows = WindowManager()
         self._adapter = adapter
         self._input: InputQueue | None = None
         self._capture: CaptureService | None = None
         self._resources = Lock()
         self._blocked = False
-        self._pool = ThreadPoolExecutor(max_workers=8, thread_name_prefix="desktop")
+        self._limits = limits
+        self._pool = ThreadPoolExecutor(max_workers=limits.workers, thread_name_prefix="desktop")
 
     def submit(
         self, owner: InstanceId, scope: DesktopOwner, name: str, data: ipc.JsonObject
@@ -242,7 +249,14 @@ class DesktopBroker:
                 if self._blocked or scope.cancel.is_set():
                     raise RunError(ErrorCode.CANCELLED, "Run desktop resources were revoked")
                 if self._capture is None:
-                    self._capture = CaptureService(self.windows, method=CaptureMethod.AUTO)
+                    limits = self._limits
+                    self._capture = CaptureService(
+                        self.windows,
+                        method=CaptureMethod.AUTO if limits.gpu else CaptureMethod.GDI,
+                        total_bytes=limits.cache_mib * MIB,
+                        owner_bytes=limits.owner_mib * MIB,
+                        max_fps=limits.fps,
+                    )
                 capture = self._capture
             if len(scope.frames) >= 128:
                 for resource, previous in tuple(scope.frames.items()):
