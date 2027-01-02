@@ -4,6 +4,7 @@ import hashlib
 import sys
 from dataclasses import dataclass
 from functools import partial
+from html import escape
 from pathlib import Path
 from typing import Final
 from uuid import uuid4
@@ -35,8 +36,10 @@ from PySide6.QtWidgets import (
 from ._gui_diagnostics import DiagnosticViews
 from ._gui_editor import PythonEditor
 from ._gui_help import HelpPanel
+from ._gui_permissions import PermissionPanel
 from ._gui_runtime import RunPanel
 from ._gui_tools import ToolsPanel
+from ._permissions import TrustMode
 from ._project_environment import ProjectEnvironment
 from ._project_files import LOCK, MANIFEST, read_bytes, write_bytes
 from .contracts import RunError
@@ -52,6 +55,7 @@ _PANELS = {
     "target": (_AREA.RightDockWidgetArea, True),
     "runs": (_AREA.BottomDockWidgetArea, True),
     "journal": (_AREA.BottomDockWidgetArea, True),
+    "permissions": (_AREA.BottomDockWidgetArea, True),
     "debugger": (_AREA.RightDockWidgetArea, False),
     "profiler": (_AREA.BottomDockWidgetArea, False),
     "diagnostics": (_AREA.BottomDockWidgetArea, False),
@@ -77,6 +81,7 @@ _TEXT = {
     "target": ("Целевое окно", "Target window"),
     "runs": ("Экземпляры", "Instances"),
     "journal": ("Журнал", "Journal"),
+    "permissions": ("Разрешения", "Permissions"),
     "debugger": ("Отладчик", "Debugger"),
     "profiler": ("Профилировщик", "Profiler"),
     "diagnostics": ("Диагностика", "Diagnostics"),
@@ -84,6 +89,7 @@ _TEXT = {
     "target_body": ("Окно не выбрано", "No window selected"),
     "runs_body": ("Нет активных запусков", "No active runs"),
     "journal_body": ("Журнал пуст", "No journal entries"),
+    "permissions_body": ("Разрешения запуска", "Run permissions"),
     "debugger_body": ("Нет сеанса отладки", "No debugging session"),
     "profiler_body": ("Нет данных профилирования", "No profiling data"),
     "diagnostics_body": ("Нет диагностических сообщений", "No diagnostics"),
@@ -138,7 +144,11 @@ _TEXT = {
         "Разрешить новые запуски после аварийной остановки?",
         "Allow new launches after the emergency stop?",
     ),
-    "launch_prompt": ("Запустить доверенный скрипт {}?", "Run the trusted script {}?"),
+    "launch_prompt": ("Запустить скрипт {}?", "Run script {}?"),
+    "permissions_inactive": (
+        "Разрешения уже не действуют.",
+        "The permissions are already inactive.",
+    ),
     "env_prepare": (
         "При первом запуске будет создано окружение проекта.",
         "The project environment will be created on first run.",
@@ -225,6 +235,14 @@ class Workspace(QMainWindow):
         self.open_documents: dict[PythonEditor, _Document] = {}
         self.standalone_id = str(uuid4())
         self.runtime = RunPanel(self._text, namespace)
+        self.permissions = PermissionPanel(lambda: self.language)
+        self.runtime.permissions_changed.connect(self.permissions.update_status)
+        self.permissions.notify.connect(
+            lambda message: self.statusBar().showMessage(message, 12000)
+        )
+        self.permissions.revoke_requested.connect(self._revoke_permissions)
+        self.runtime.buttons["permissions"].clicked.connect(self._show_permissions)
+        self.runtime.profiles.currentTextChanged.connect(self._active_document)
         self.diagnostic_views = DiagnosticViews(self.runtime, self._text)
         self.diagnostic_views.actions["debug_start"].clicked.connect(
             lambda: self.launch(mode="debug")
@@ -311,6 +329,9 @@ class Workspace(QMainWindow):
             elif key == "journal":
                 self.dock_labels[key].hide()
                 layout.addWidget(self.runtime.journal_panel)
+            elif key == "permissions":
+                self.dock_labels[key].hide()
+                layout.addWidget(self.permissions)
             elif key in ("debugger", "profiler"):
                 self.dock_labels[key].hide()
                 layout.addWidget(getattr(self.diagnostic_views, key))
@@ -424,6 +445,7 @@ class Workspace(QMainWindow):
         self.find_field.setAccessibleName(self._text("find"))
         self.find_button.setText(self._text("find_next"))
         self.runtime.translate()
+        self.permissions.translate()
         self.diagnostic_views.translate()
         self.tools.translate()
         self.help_panel.translate()
@@ -718,11 +740,34 @@ class Workspace(QMainWindow):
             isinstance(editor, PythonEditor) and self.open_documents[editor].project is None
         )
         self.runtime.profiles.setEnabled(self.project is not None and not standalone)
+        self.permissions.set_subject(self._permission_subject())
         self.runtime.set_launch_ready(
             (isinstance(editor, PythonEditor) and editor.is_python)
             or (self.project is not None and not standalone)
         )
         self._show_diagnostic()
+
+    def _permission_subject(self) -> tuple[str, ...]:
+        editor = self.documents.currentWidget()
+        active = self.open_documents[editor] if isinstance(editor, PythonEditor) else None
+        project = active.project if active is not None else self.project
+        if project is not None:
+            profile = self.runtime.profiles.currentText()
+            launch = dict(project.manifest.profiles).get(profile)
+            if launch is not None:
+                return (
+                    "project",
+                    str(project.manifest.project_id),
+                    str(project.root),
+                    profile,
+                    launch.entry,
+                )
+            return ()
+        return (
+            ("script", str(active.path))
+            if active is not None and isinstance(editor, PythonEditor) and editor.is_python
+            else ()
+        )
 
     def _show_diagnostic(self) -> None:
         editor = self.documents.currentWidget()
@@ -777,7 +822,7 @@ class Workspace(QMainWindow):
             QMessageBox.question(
                 self,
                 self.windowTitle(),
-                message,
+                f"<qt>{escape(message).replace(chr(10), '<br>')}</qt>",
                 QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
                 QMessageBox.StandardButton.No,
             )
@@ -855,6 +900,18 @@ class Workspace(QMainWindow):
         return {"diagnostic": mode, "breakpoints": lines}
 
     def launch(self, *, mode: str = "run") -> None:
+        subject = self._permission_subject()
+        if not subject:
+            return
+        self.permissions.set_subject(subject)
+        try:
+            grants, summary = self.permissions.launch_permissions()
+        except ValueError:
+            self.statusBar().showMessage(self.permissions.text("invalid"), 12000)
+            self._show_permissions()
+            return
+        trust = self.permissions.mode()
+        grants["trusted"] = trust is TrustMode.TRUSTED
         editor = self.documents.currentWidget()
         active = self.open_documents[editor] if isinstance(editor, PythonEditor) else None
         project = active.project if active is not None else self.project
@@ -863,8 +920,12 @@ class Workspace(QMainWindow):
                 return
             editor.analyze()
             self._show_diagnostic()
-            if editor.syntax_error is None and self._confirm(
-                self._text("launch_prompt").format(active.path)
+            if (
+                editor.syntax_error is None
+                and self._confirm(
+                    self._text("launch_prompt").format(active.path) + "\n\n" + summary
+                )
+                and self._permission_subject() == subject
             ):
                 if self._save(editor):
                     self.runtime.submit(
@@ -872,8 +933,8 @@ class Workspace(QMainWindow):
                         {
                             "script": str(active.path),
                             "project_id": self.standalone_id,
-                            "trusted": True,
-                            "capture_output": mode == "run",
+                            **grants,
+                            "capture_output": mode == "run" and trust is not TrustMode.RESTRICTED,
                             **self._diagnostic_launch(mode, active.path),
                         },
                         active.path.name,
@@ -888,7 +949,8 @@ class Workspace(QMainWindow):
             environment = ProjectEnvironment(project)
             prepare = (
                 environment.create
-                if profile.environment == "project"
+                if trust is not TrustMode.RESTRICTED
+                and profile.environment == "project"
                 and not project.manifest.dependencies
                 and not (project.root / LOCK).exists()
                 and not environment.executable.exists()
@@ -904,10 +966,10 @@ class Workspace(QMainWindow):
                     self.documents.setCurrentWidget(document_editor)
                     self._show_diagnostic()
                     return
-        prompt = self._text("launch_prompt").format(entry)
+        prompt = self._text("launch_prompt").format(entry) + "\n\n" + summary
         if prepare is not None:
             prompt += "\n" + self._text("env_prepare")
-        if not self._confirm(prompt):
+        if not self._confirm(prompt) or self._permission_subject() != subject:
             return
         if not all(
             self._save(item) for item, doc in self.open_documents.items() if doc.project is project
@@ -918,13 +980,31 @@ class Workspace(QMainWindow):
             {
                 "root": str(project.root),
                 "profile": profile_name,
-                "trusted": True,
-                "capture_output": mode == "run" and not profile.secret_refs,
+                **grants,
+                "capture_output": mode == "run"
+                and not profile.secret_refs
+                and trust is not TrustMode.RESTRICTED,
                 **self._diagnostic_launch(mode, entry),
             },
             entry.name,
             prepare,
         )
+
+    def _show_permissions(self) -> None:
+        self.docks["permissions"].show()
+        self.docks["permissions"].raise_()
+
+    def _revoke_permissions(self) -> None:
+        instance = self.runtime.selected_id()
+        if (
+            not instance
+            or self.permissions.status.get("instance_id") != instance
+            or self.permissions.status.get("state") != "active"
+        ):
+            return
+        if self._confirm(self.permissions.text("revoke_confirm").format(instance)):
+            if self.runtime.selected_id() == instance:
+                self.runtime.submit("revoke-permissions", {"instance_id": instance})
 
     def _allow_launch(self) -> None:
         if self._confirm(self._text("allow_prompt")):
@@ -977,6 +1057,7 @@ class Workspace(QMainWindow):
             self.addDockWidget(area, dock)
             dock.setVisible(basic or self.mode == "advanced")
         self.tabifyDockWidget(self.docks["runs"], self.docks["journal"])
+        self.tabifyDockWidget(self.docks["runs"], self.docks["permissions"])
         if self.mode == "advanced":
             self.tabifyDockWidget(self.docks["target"], self.docks["debugger"])
             for key in ("profiler", "diagnostics"):

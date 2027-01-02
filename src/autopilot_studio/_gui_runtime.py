@@ -1,7 +1,7 @@
 """Qt presentation of the existing dispatcher and its per-instance journals."""
 
 from collections.abc import Callable
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from functools import partial
 from pathlib import Path
 from uuid import UUID
@@ -50,6 +50,7 @@ class _Poll:
     selected: str
     info: JsonObject
     journal: list[JsonObject]
+    permissions: JsonObject = field(default_factory=dict)
 
 
 def _poll(namespace: str, selected: str, pending: tuple[str, ...]) -> _Poll:
@@ -69,10 +70,17 @@ def _poll(namespace: str, selected: str, pending: tuple[str, ...]) -> _Poll:
             args: JsonObject = {"instance_id": selected}
             info = _object(client.call("info", args, timeout=2))
             entries = _rows(_object(client.call("journal", args, timeout=2)).get("entries"))
+            permissions = _object(client.call("permissions", args, timeout=2))
         else:
-            info, entries = {}, []
+            info, entries, permissions = {}, [], {}
         return _Poll(
-            str(snapshot.get("dispatcher_id")), states, operations, selected, info, entries
+            str(snapshot.get("dispatcher_id")),
+            states,
+            operations,
+            selected,
+            info,
+            entries,
+            permissions,
         )
 
 
@@ -93,6 +101,7 @@ def _command(
 class RunPanel(QWidget):
     delivered = Signal(str, str, object)
     diagnostic_changed = Signal(object)
+    permissions_changed = Signal(str, object)
 
     def __init__(self, text: Callable[[str], str], namespace: str) -> None:
         super().__init__()
@@ -126,6 +135,7 @@ class RunPanel(QWidget):
                 "force_stop",
                 "restart",
                 "refresh",
+                "permissions",
                 "emergency",
                 "allow_launch",
             )
@@ -160,7 +170,9 @@ class RunPanel(QWidget):
         for widget in (self.profile_label, self.profiles, self.buttons["launch"]):
             top.addWidget(widget)
         top.addStretch()
-        for index, name in enumerate((*_COMMANDS, "refresh", "emergency", "allow_launch")):
+        for index, name in enumerate(
+            (*_COMMANDS, "refresh", "permissions", "emergency", "allow_launch")
+        ):
             controls.addWidget(self.buttons[name], index // 3, index % 3)
         controls.setColumnStretch(3, 1)
         layout.addLayout(top)
@@ -207,6 +219,7 @@ class RunPanel(QWidget):
     def _selection(self) -> None:
         self.journal.clear()
         self._selected_info = {}
+        self.permissions_changed.emit("", {})
         self._details()
         self._controls()
         if self.connected and not self.polling:
@@ -311,6 +324,7 @@ class RunPanel(QWidget):
                 elif not self.notice.text():
                     self._show_notice("runtime_idle")
                 self.connected = False
+                self.permissions_changed.emit("", {})
             self.polling = False
         else:
             if operation == "emergency-stop":
@@ -323,6 +337,12 @@ class RunPanel(QWidget):
                 self._show_notice(message=str(result))
             elif isinstance(result, BaseException):
                 self._show_notice("runtime_error")
+            elif (
+                operation == "revoke-permissions"
+                and isinstance(result, dict)
+                and not result.get("revoked")
+            ):
+                self._show_notice("permissions_inactive")
             else:
                 self._show_notice("command_done")
             self.refresh()
@@ -384,6 +404,9 @@ class RunPanel(QWidget):
             self.select_instance(selected)
         if self.selected_id() == snapshot.selected:
             self._selected_info = snapshot.info
+            self.permissions_changed.emit(
+                f"{snapshot.dispatcher}/{snapshot.selected}", snapshot.permissions
+            )
             script = snapshot.info.get("script")
             current = self.table.currentItem()
             if isinstance(script, str) and current is not None:
@@ -395,6 +418,7 @@ class RunPanel(QWidget):
             )
         else:
             self._selected_info = {}
+            self.permissions_changed.emit("", {})
             journal = ""
             if self.selected_id():
                 QTimer.singleShot(0, self.refresh)

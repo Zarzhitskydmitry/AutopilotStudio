@@ -1,9 +1,18 @@
 # AutoPilot Studio — прогресс разработки
 
 **Последнее обновление:** 02.01.2027
-**Текущий этап:** `SEC-02` завершена на Windows 10 x64 `19044.1288` и Windows 11 x64 `26300.10251`. Следующая задача по линии безопасности — `SEC-03`. Версия разработки — `0.1.0-dev`.
+**Текущий этап:** `SEC-03` завершена на Windows 10 x64 `19044.1288` и Windows 11 x64 `26300.10251`. Следующая задача этапа — `ERR-01`. Версия разработки — `0.1.0-dev`.
 **Репозиторий:** https://github.com/Zarzhitskydmitry/AutopilotStudio
-**Текущий статус ветки:** DOC-00 — DONE · 0.0.1. GIT-01, ARCH-01, SEC-00–SEC-02, QA-01, BENCH-00, WIN-01, WIN-02, INPUT-01, INPUT-02, CAP-01–CAP-04, VIS-01–VIS-02, OCR-01–OCR-02, RUN-01–RUN-03, API-01, GUI-01–GUI-04 и PROJ-01–PROJ-02 — DONE · 0.1.0-dev. Исполняемая версия приложения ещё не выпущена.
+**Текущий статус ветки:** DOC-00 — DONE · 0.0.1. GIT-01, ARCH-01, SEC-00–SEC-03, QA-01, BENCH-00, WIN-01, WIN-02, INPUT-01, INPUT-02, CAP-01–CAP-04, VIS-01–VIS-02, OCR-01–OCR-02, RUN-01–RUN-03, API-01, GUI-01–GUI-04 и PROJ-01–PROJ-02 — DONE · 0.1.0-dev. Исполняемая версия приложения ещё не выпущена.
+
+## 02.01.2027 — SEC-03 / DONE · 0.1.0-dev / sec-03-permission-panel
+
+- Панель «Разрешения» подключена к брокеру для выбранного скрипта или профиля проекта и показывает права выбранного экземпляра. Поддержаны права на пространства общих данных, ввод и захват конкретного окна, область захвата и отдельный путь экспорта. Запуск подтверждается с указанием области, срока и режима доверия. По умолчанию выбран доверенный режим для совместимости с прежним запуском из GUI, а в диалоге подтверждения выбран отказ. Расширение прав требует нового подтверждённого запуска.
+- Панель показывает отказы и подсказки, остаток времени, отзыв после подтверждения и журнал брокера. Для файлов, сети, запуска программ, внешнего AI, секретов и плагинов видны причины недоступности. Справка объясняет ограничения Windows. Политики Windows и параметры LPAC не менялись. Исправлен [BUG-015](BUGS.md), воспроизводившийся при повторном отказе сразу после истечения гранта.
+- На Windows 11 Pro x64 `26300.10251` с `PYTHONPATH=src`, `SEC03_LIVE=1` и `QT_QPA_PLATFORM=windows` выполнен `python -B -m unittest discover -s tests -p test_gui_permissions.py -q`: 3 теста прошли за 8,738 с. Отдельно `test_gui_workspace.py`: 5 тестов прошли за 0,880 с.
+- На Windows 10 Enterprise Evaluation x64 `19044.1288` через PowerShell Direct `artifacts/sec-03/win10/host-run.ps1` запустил те же наборы с CPython 3.14.11 и нативным Qt. Под временной обычной учётной записью из Users прошли 8 тестов за 9,324 с. Подтверждены отказ → подсказка → явное согласие → успешный запрос → истечение → отзыв с повторным отказом. Профиль, учётная запись и временный каталог удалены, сеанс закрыт. Журнал в `artifacts/sec-03/win10/guest-1.log`.
+- Команда `python -B -W error::ResourceWarning -W error::SyntaxWarning -m coverage run -m unittest discover -s tests -q` на Windows 11 с `RUN01_LIVE=1`, `RUN02_LOOPBACK=1`, `SEC01_LIVE=1`, `SEC02_LIVE=1`, `SEC03_LIVE=1` и `QT_QPA_PLATFORM=offscreen` дала 290 тестов без ошибок, включая 19 пропусков. Добавочный `coverage run --append -m unittest discover -s tests -p test_restricted_dispatcher.py -q` с `SEC02_PRODUCT_LIVE=1` дал 8 успешных тестов. Общее покрытие 94,92%, панель разрешений 99,17%, контроллер экземпляров 98,34%, все 45 критических порогов пройдены. Ruff, mypy и импорт пакета прошли. XML в `artifacts/sec-03/coverage.xml`.
+- Применены frontend-ui-engineering, incremental-implementation, ponytail и локальный Graphify 0.9.112. `graphify extract ./src --code-only --out artifacts/sec-03 --force` при `GRAPHIFY_BACKEND=none` до и после правок. Итоговый граф включает 60 исходных файлов, 1396 узлов и 5259 связей. Сверена связка `Workspace`, `PermissionPanel`, `RunPanel`, `RuntimeClient` и `RunManager`. Отправка ветки требует одобрения.
 
 ## 02.01.2027 — SEC-02 / DONE · 0.1.0-dev / sec-02-appcontainer
 
