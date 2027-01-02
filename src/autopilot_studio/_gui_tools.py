@@ -29,7 +29,15 @@ from PySide6.QtWidgets import (
 )
 
 from ._gui_capture import FramePreview
-from ._gui_tool_commands import Area, Command, Preview, inspect_window, list_windows, python_source
+from ._gui_tool_commands import (
+    Area,
+    Command,
+    Preview,
+    WindowBenchmark,
+    inspect_window,
+    list_windows,
+    python_source,
+)
 from .api import CaptureError, CaptureMethod, ErrorCode, WindowError
 from .capture import CaptureAttempt
 from .windows import WindowCandidate
@@ -439,6 +447,20 @@ class ToolsPanel(QWidget):
                 expected=self.current.bounds,
                 expected_dpi=self.current.window.window.dpi,
             ),
+        )
+
+    def benchmark_task(self) -> WindowBenchmark | None:
+        candidate = self._candidate()
+        if candidate is None or self.busy:
+            return None
+        area, command = self._area(), self._command()
+        return WindowBenchmark(
+            candidate,
+            _METHODS[self.methods.currentIndex()],
+            area,
+            command,
+            self.current.bounds if self.current else None,
+            self.current.window.window.dpi if self.current else None,
         )
 
     def build_command(self) -> None:

@@ -1,5 +1,6 @@
 """Read-only desktop operations behind the workspace tools."""
 
+from collections.abc import Callable
 from dataclasses import dataclass
 from os.path import isreserved
 from pathlib import Path
@@ -7,6 +8,7 @@ from threading import Event
 
 from . import api
 from ._bmp import MAX_FILE_BYTES
+from ._mini_benchmark import Observation, remaining
 from .capture import CaptureAttempt
 from .contracts import ErrorCode, OperationError
 from .windows import WindowCandidate, WindowDetails
@@ -37,6 +39,47 @@ class Preview:
     outcome: str = ""
     detail: str = ""
     boxes: tuple[Area, ...] = ()
+
+
+@dataclass(frozen=True)
+class WindowBenchmark:
+    candidate: WindowCandidate
+    method: api.CaptureMethod
+    selection: Area | None
+    command: Command
+    bounds: api.Rect | None = None
+    dpi: int | None = None
+
+    def operation(self) -> Callable[[float, Event], Observation]:
+        expected, dpi = self.bounds, self.dpi
+        template: api.Template | None = None
+
+        def capture(deadline: float, cancel: Event) -> Observation:
+            nonlocal expected, dpi, template
+            if self.command.operation == "template" and template is None:
+                template = load_template(self.command.template)
+            preview = inspect_window(
+                self.candidate,
+                self.method,
+                self.selection,
+                self.command,
+                cancel,
+                expected=expected,
+                expected_dpi=dpi,
+                deadline=deadline,
+                template=template,
+            )
+            expected, dpi = preview.bounds, preview.window.window.dpi
+            method = next(
+                (item.method for item in reversed(preview.methods) if item.error is None), "unknown"
+            )
+            return Observation(
+                (preview.outcome, preview.detail, preview.boxes),
+                preview.descriptor.size_bytes,
+                method,
+            )
+
+        return capture
 
 
 def load_template(path: str) -> api.Template:
@@ -107,12 +150,17 @@ def inspect_window(
     *,
     expected: api.Rect | None = None,
     expected_dpi: int | None = None,
+    deadline: float | None = None,
+    template: api.Template | None = None,
 ) -> Preview:
+    def timeout(default: float) -> float:
+        return default if deadline is None else min(default, remaining(deadline, cancel))
+
     adapter = api.WindowsOcr() if command.engine == "windows" else None
     with api.Studio(capture_method=method, ocr_adapter=adapter) as studio:
         window = studio.windows.select(candidate)
         details = studio.windows.inspect(window)
-        frame = studio.capture(window=window, client_only=True, cancel=cancel)
+        frame = studio.capture(window=window, client_only=True, cancel=cancel, timeout=timeout(5))
         if (expected is not None and frame.bounds != expected) or (
             expected_dpi is not None and frame.dpi != expected_dpi
         ):
@@ -131,6 +179,7 @@ def inspect_window(
                 client_only=True,
                 area=api.Rect(*selection, client_space),
                 cancel=cancel,
+                timeout=timeout(5),
             )
             if studio.windows.inspect(window) != details:
                 raise api.CaptureError(ErrorCode.TARGET_UNAVAILABLE, "Window geometry changed")
@@ -141,7 +190,9 @@ def inspect_window(
                 (),
             )
         else:
-            outcome, detail, boxes = _test_frame(studio, frame, area, command, cancel)
+            outcome, detail, boxes = _test_frame(
+                studio, frame, area, command, cancel, timeout, template
+            )
         return Preview(
             details,
             frame.bounds,
@@ -155,15 +206,23 @@ def inspect_window(
 
 
 def _test_frame(
-    studio: api.Studio, frame: api.FrameRef, area: api.Rect | None, command: Command, cancel: Event
+    studio: api.Studio,
+    frame: api.FrameRef,
+    area: api.Rect | None,
+    command: Command,
+    cancel: Event,
+    timeout: Callable[[float], float],
+    template: api.Template | None,
 ) -> tuple[str, str, tuple[Area, ...]]:
     owner = studio.owner
     if command.operation == "template":
         match = studio.vision.find_one(
             owner,
             frame,
-            load_template(command.template),
-            api.SearchOptions(area=area, threshold=command.threshold, cancel=cancel),
+            template if template is not None else load_template(command.template),
+            api.SearchOptions(
+                area=area, threshold=command.threshold, cancel=cancel, timeout=timeout(5)
+            ),
         )
         if isinstance(match, OperationError):
             raise api.CaptureError(match.code, match.message)
@@ -182,7 +241,7 @@ def _test_frame(
             frame,
             command.color,
             tolerance=command.tolerance,
-            search=api.PixelSearch(area=area, cancel=cancel),
+            search=api.PixelSearch(area=area, cancel=cancel, timeout=timeout(5)),
         )
         if isinstance(point, api.Point):
             return "match", f"({point.x}, {point.y})", ((point.x, point.y, 1, 1),)
@@ -196,6 +255,7 @@ def _test_frame(
                 languages=command.languages,
                 digits_only=command.digits,
                 cancel=cancel,
+                timeout=timeout(10),
             ),
         )
         spans = []

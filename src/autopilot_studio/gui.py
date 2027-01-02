@@ -332,7 +332,7 @@ class Workspace(QMainWindow):
         self.tools = ToolsPanel(lambda: self.language == "en", self._insert_tool_code)
         self.errors = ErrorPanel(self.runtime, self.tools.selected_candidate, self._confirm)
         self.performance = PerformancePanel(
-            namespace, lambda: self.language, self.runtime.selected_id
+            namespace, lambda: self.language, self.runtime.selected_id, self.tools.benchmark_task
         )
         self.runtime.buttons["performance"].clicked.connect(partial(self._show_dock, "performance"))
         self.errors.notice.connect(lambda message: self.statusBar().showMessage(message, 12000))

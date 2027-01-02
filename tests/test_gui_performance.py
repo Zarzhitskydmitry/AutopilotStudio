@@ -2,6 +2,7 @@ import os
 import time
 import unittest
 from threading import Event, Thread
+from unittest.mock import patch
 from uuid import uuid4
 
 try:
@@ -31,6 +32,16 @@ class PerformancePanelTests(unittest.TestCase):
         panel._render()
         self.assertIn("GPU · Unavailable", panel.metrics.toPlainText())
         self.assertIn("No hardware GPU detected", panel.metrics.toPlainText())
+
+    def test_worker_can_finish_after_native_panel_has_been_deleted(self):
+        from shiboken6 import delete
+
+        panel = PerformancePanel("fixture", lambda: "en", lambda: "")
+        with patch("autopilot_studio._gui_performance.RuntimeClient") as factory:
+            client = factory.return_value.__enter__.return_value
+            client.call.side_effect = lambda *args, **kwargs: delete(panel)
+            panel._work("performance", {})
+        self.app.processEvents()
 
     @unittest.skipUnless(
         os.name == "nt" and os.getenv("PERF01_LIVE") == "1", "requires Windows dispatcher IPC"

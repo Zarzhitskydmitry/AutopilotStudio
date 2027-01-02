@@ -3,7 +3,7 @@
 from collections.abc import Callable
 from functools import partial
 
-from PySide6.QtCore import Qt, QThreadPool, QTimer, Signal
+from PySide6.QtCore import QObject, Qt, QThreadPool, QTimer, Signal
 from PySide6.QtWidgets import (
     QCheckBox,
     QComboBox,
@@ -18,6 +18,8 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
+from ._gui_benchmark import BenchmarkPanel
+from ._gui_tool_commands import WindowBenchmark
 from .contracts import RunError
 from .dispatcher import RuntimeClient
 from .ipc import JsonObject, JsonValue
@@ -72,11 +74,17 @@ _TEXT = {
 }
 
 
-class PerformancePanel(QScrollArea):
+class _PerformanceDelivery(QObject):
     delivered = Signal(str, object)
 
+
+class PerformancePanel(QScrollArea):
     def __init__(
-        self, namespace: str, language: Callable[[], str], selected: Callable[[], str]
+        self,
+        namespace: str,
+        language: Callable[[], str],
+        selected: Callable[[], str],
+        benchmark_task: Callable[[], WindowBenchmark | None] = lambda: None,
     ) -> None:
         super().__init__()
         self.namespace, self.language, self.selected = namespace, language, selected
@@ -91,6 +99,9 @@ class PerformancePanel(QScrollArea):
         self.metrics = QPlainTextEdit()
         self.metrics.setReadOnly(True)
         self.metrics.setMinimumHeight(155)
+        self.benchmark = BenchmarkPanel(
+            language, benchmark_task, lambda: self.hardware, self._set_fields
+        )
         self.gpu = QCheckBox()
         self.apply = QPushButton()
         self.fields, self.labels = {}, {}
@@ -110,7 +121,10 @@ class PerformancePanel(QScrollArea):
         column.addWidget(self.notice)
         layout = QHBoxLayout()
         layout.addLayout(column)
-        layout.addWidget(self.metrics, 1)
+        measurements = QVBoxLayout()
+        measurements.addWidget(self.metrics, 1)
+        measurements.addWidget(self.benchmark)
+        layout.addLayout(measurements, 1)
         content = QWidget()
         content.setLayout(layout)
         self.setWidget(content)
@@ -120,7 +134,9 @@ class PerformancePanel(QScrollArea):
         self.timer.timeout.connect(self.refresh)
         self.preset.currentIndexChanged.connect(self._preset_changed)
         self.apply.clicked.connect(self._apply)
-        self.delivered.connect(self._receive)
+        # Worker completion can arrive after the dock's native widget was destroyed.
+        self._delivery = _PerformanceDelivery()
+        self._delivery.delivered.connect(self._receive)
         self.translate()
         self._preset_changed()
 
@@ -139,6 +155,7 @@ class PerformancePanel(QScrollArea):
         self.description.setText(self.text(f"{self.preset.currentData()}_help"))
         self.gpu.setText(self.text("gpu"))
         self.apply.setText(self.text("apply"))
+        self.benchmark.translate()
         self._render()
 
     def _set_fields(self, limits: ResourceLimits) -> None:
@@ -194,7 +211,8 @@ class PerformancePanel(QScrollArea):
                 result: object = client.call(operation, data, timeout=2)
         except (OSError, RunError, ValueError) as error:
             result = error
-        self.delivered.emit(operation, result)
+        if not self.closed:
+            self._delivery.delivered.emit(operation, result)
 
     def _receive(self, operation: str, result: object) -> None:
         self.pending = False
@@ -273,3 +291,4 @@ class PerformancePanel(QScrollArea):
     def shutdown(self) -> None:
         self.closed = True
         self.timer.stop()
+        self.benchmark.shutdown()
