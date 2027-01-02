@@ -279,6 +279,9 @@ class ToolsPanel(QWidget):
         self._show_status()
         self._show_coordinates()
 
+    def selected_candidate(self) -> WindowCandidate | None:
+        return self._candidate()
+
     def _candidate(self) -> WindowCandidate | None:
         index = self.windows.currentIndex()
         return self.candidates[index] if 0 <= index < len(self.candidates) else None

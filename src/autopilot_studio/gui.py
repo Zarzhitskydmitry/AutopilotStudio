@@ -35,6 +35,7 @@ from PySide6.QtWidgets import (
 
 from ._gui_diagnostics import DiagnosticViews
 from ._gui_editor import PythonEditor
+from ._gui_errors import ErrorPanel
 from ._gui_help import HelpPanel
 from ._gui_permissions import PermissionPanel
 from ._gui_runtime import RunPanel
@@ -56,6 +57,7 @@ _PANELS = {
     "runs": (_AREA.BottomDockWidgetArea, True),
     "journal": (_AREA.BottomDockWidgetArea, True),
     "permissions": (_AREA.BottomDockWidgetArea, True),
+    "errors": (_AREA.BottomDockWidgetArea, True),
     "debugger": (_AREA.RightDockWidgetArea, False),
     "profiler": (_AREA.BottomDockWidgetArea, False),
     "diagnostics": (_AREA.BottomDockWidgetArea, False),
@@ -82,6 +84,43 @@ _TEXT = {
     "runs": ("Экземпляры", "Instances"),
     "journal": ("Журнал", "Journal"),
     "permissions": ("Разрешения", "Permissions"),
+    "errors": ("Ошибки", "Errors"),
+    "error_stack": ("Стек и переменные ошибки", "Error stack and variables"),
+    "error_notice": (
+        "Новые ошибки запуска: {}. Откройте панель «Ошибки».",
+        "New run errors: {}. Open the Errors panel.",
+    ),
+    "error_empty": ("Выберите экземпляр с ошибкой.", "Select a failed run."),
+    "error_cleaned": ("Очистка ресурсов подтверждена.", "Resource cleanup confirmed."),
+    "error_cleanup_unknown": (
+        "Очистка ресурсов не подтверждена.",
+        "Resource cleanup could not be confirmed.",
+    ),
+    "error_source_script": ("Запуск", "Run"),
+    "error_source_window": ("Окно", "Window"),
+    "error_source_ocr": ("OCR", "OCR"),
+    "error_no_stack": ("Стек рабочего процесса недоступен.", "Worker stack unavailable."),
+    "error_choose_window": (
+        "Для снимка выберите окно в «Инструментах».",
+        "Choose a window in Tools to take a screenshot.",
+    ),
+    "error_screenshot": ("Сохранить снимок…", "Save screenshot…"),
+    "error_consent": (
+        "Снять клиентскую область окна «{}» (PID {}) сейчас и сохранить PNG в {}?\n"
+        "На снимке могут быть конфиденциальные данные.",
+        "Capture the current client area of ‘{}’ (PID {}) and save a PNG to {}?\n"
+        "The image may contain sensitive information.",
+    ),
+    "error_bad_destination": (
+        "Выберите новый PNG на локальном диске.",
+        "Choose a new PNG on a local drive.",
+    ),
+    "error_saving": ("Сохраняется снимок окна…", "Saving the window screenshot…"),
+    "error_saved": ("Снимок сохранён локально.", "Screenshot saved locally."),
+    "error_screenshot_failed": (
+        "Не удалось сохранить снимок. Проверьте выбранное окно и путь.",
+        "Could not save the screenshot. Check the selected window and path.",
+    ),
     "debugger": ("Отладчик", "Debugger"),
     "profiler": ("Профилировщик", "Profiler"),
     "diagnostics": ("Диагностика", "Diagnostics"),
@@ -288,6 +327,10 @@ class Workspace(QMainWindow):
         self.setCentralWidget(self.stack)
         self._build_navigation()
         self.tools = ToolsPanel(lambda: self.language == "en", self._insert_tool_code)
+        self.errors = ErrorPanel(self.runtime, self.tools.selected_candidate, self._confirm)
+        self.errors.notice.connect(lambda message: self.statusBar().showMessage(message, 12000))
+        self.errors.journal.clicked.connect(partial(self._show_dock, "journal"))
+        self.runtime.buttons["errors"].clicked.connect(self._show_errors)
         self.help_panel = HelpPanel(lambda: self.language == "en")
 
         for key in _PAGES:
@@ -332,6 +375,9 @@ class Workspace(QMainWindow):
             elif key == "permissions":
                 self.dock_labels[key].hide()
                 layout.addWidget(self.permissions)
+            elif key == "errors":
+                self.dock_labels[key].hide()
+                layout.addWidget(self.errors)
             elif key in ("debugger", "profiler"):
                 self.dock_labels[key].hide()
                 layout.addWidget(getattr(self.diagnostic_views, key))
@@ -446,6 +492,7 @@ class Workspace(QMainWindow):
         self.find_button.setText(self._text("find_next"))
         self.runtime.translate()
         self.permissions.translate()
+        self.errors.translate()
         self.diagnostic_views.translate()
         self.tools.translate()
         self.help_panel.translate()
@@ -466,7 +513,9 @@ class Workspace(QMainWindow):
             self.language_picker.setCurrentIndex(_LANGUAGES.index(self.language))
         for key, dock in self.docks.items():
             dock.setWindowTitle(self._text(key))
-            self.dock_labels[key].setText(self._text(f"{key}_body"))
+            label = self.dock_labels[key]
+            if not label.isHidden():
+                label.setText(self._text(f"{key}_body"))
         for key, page in self.pages.items():
             if key in self.page_labels:
                 self.page_labels[key].setText(self._text(f"{key}_body"))
@@ -481,6 +530,7 @@ class Workspace(QMainWindow):
 
     def _show_tool_target(self, title: str) -> None:
         self.dock_labels["target"].setText(title or self._text("target_body"))
+        self.errors.target_changed()
 
     def _insert_tool_code(self, source: str) -> bool:
         editor = self.documents.currentWidget()
@@ -991,8 +1041,15 @@ class Workspace(QMainWindow):
         )
 
     def _show_permissions(self) -> None:
-        self.docks["permissions"].show()
-        self.docks["permissions"].raise_()
+        self._show_dock("permissions")
+
+    def _show_errors(self) -> None:
+        self.errors.select_latest()
+        self._show_dock("errors")
+
+    def _show_dock(self, name: str) -> None:
+        self.docks[name].show()
+        self.docks[name].raise_()
 
     def _revoke_permissions(self) -> None:
         instance = self.runtime.selected_id()
@@ -1058,6 +1115,7 @@ class Workspace(QMainWindow):
             dock.setVisible(basic or self.mode == "advanced")
         self.tabifyDockWidget(self.docks["runs"], self.docks["journal"])
         self.tabifyDockWidget(self.docks["runs"], self.docks["permissions"])
+        self.tabifyDockWidget(self.docks["runs"], self.docks["errors"])
         if self.mode == "advanced":
             self.tabifyDockWidget(self.docks["target"], self.docks["debugger"])
             for key in ("profiler", "diagnostics"):
@@ -1086,6 +1144,7 @@ class Workspace(QMainWindow):
             event.ignore()
             return
         self.runtime.shutdown()
+        self.errors.shutdown()
         self.tools.shutdown()
         for editor in tuple(self.open_documents):
             self._remove_document(editor)

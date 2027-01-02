@@ -84,22 +84,7 @@ class DiagnosticViews:
         self._status()
         self.stack.clear()
         self.timings.clear()
-        frames = data.get("frames")
-        if isinstance(frames, list):
-            for frame in frames:
-                if isinstance(frame, dict):
-                    item = QTreeWidgetItem(
-                        self.stack, [str(frame.get("function")), str(frame.get("line"))]
-                    )
-                    variables = frame.get("variables")
-                    if isinstance(variables, list):
-                        for variable in variables:
-                            if isinstance(variable, dict):
-                                QTreeWidgetItem(
-                                    item, [str(variable.get("name")), str(variable.get("value"))]
-                                )
-            if (top := self.stack.topLevelItem(0)) is not None:
-                top.setExpanded(True)
+        show_frames(self.stack, data.get("frames"))
         functions = data.get("functions")
         if isinstance(functions, list):
             for row in functions:
@@ -111,3 +96,20 @@ class DiagnosticViews:
                             for key in ("function", "line", "calls", "self_ms", "total_ms")
                         ],
                     )
+
+
+def show_frames(tree: QTreeWidget, frames: object) -> None:
+    tree.clear()
+    if not isinstance(frames, list):
+        return
+    for frame in frames:
+        if not isinstance(frame, dict):
+            continue
+        item = QTreeWidgetItem(tree, [str(frame.get("function")), str(frame.get("line"))])
+        variables = frame.get("variables")
+        if isinstance(variables, list):
+            for variable in variables:
+                if isinstance(variable, dict):
+                    QTreeWidgetItem(item, [str(variable.get("name")), str(variable.get("value"))])
+    if (top := tree.topLevelItem(0)) is not None:
+        top.setExpanded(True)

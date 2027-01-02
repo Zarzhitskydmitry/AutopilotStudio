@@ -172,6 +172,44 @@ class WindowsGraphicsCaptureAdapterTests(unittest.TestCase):
         self.assertIn("texture geometry or format", str(texture.exception))
         self.readback.copy.assert_not_called()
 
+    def test_invisible_window_border_is_verified_and_excluded_from_the_crop(self):
+        self.item_width = self.frame_width = 114
+        left = -107
+
+        def get_rect(_handle, result):
+            rect = result._obj
+            rect.left, rect.top, rect.right, rect.bottom = left, 0, left + 114, 80
+            return True
+
+        with (
+            patch.object(self.adapter, "window_bounds", return_value=self.monitor),
+            patch.object(self.wgc, "_get_window_rect", side_effect=get_rect) as full,
+            patch.object(self.adapter, "verify_window"),
+        ):
+            self.adapter.grab_window(20, self.area, check=self.check, deadline=float("inf"))
+            box = self.readback.copy.call_args.args[1]
+            self.assertEqual((box.left, box.top, box.right, box.bottom), (17, 12, 37, 27))
+            self.present = [True]
+            self.frame_width = self.monitor.width
+            self.adapter.grab_window(20, self.area, check=self.check, deadline=float("inf"))
+            box = self.readback.copy.call_args.args[1]
+            self.assertEqual((box.left, box.top, box.right, box.bottom), (10, 12, 30, 27))
+            self.readback.copy.reset_mock()
+
+            def moved(handle, result):
+                nonlocal left
+                left += 1
+                return get_rect(handle, result)
+
+            full.side_effect = moved
+            with self.assertRaisesRegex(CaptureError, "geometry changed"):
+                self.adapter.grab_window(20, self.area, check=self.check, deadline=float("inf"))
+            full.side_effect = None
+            full.return_value = False
+            with self.assertRaisesRegex(CaptureError, "Cannot read full window bounds"):
+                self.adapter.grab_window(20, self.area, check=self.check, deadline=float("inf"))
+            self.readback.copy.assert_not_called()
+
     def test_unavailable_support_factory_monitor_and_expired_capture(self):
         self.supported = False
         with self.assertRaises(CaptureError) as unsupported:

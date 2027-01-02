@@ -12,7 +12,7 @@ from typing import BinaryIO
 from uuid import UUID, uuid4
 
 from . import ipc
-from ._diagnostics import ScriptDebugger, diagnostic_options, profile_report
+from ._diagnostics import ScriptDebugger, diagnostic_options, failure_snapshot, profile_report
 from .contracts import ErrorCode, RunError
 
 _condition = Condition()
@@ -164,6 +164,8 @@ def main() -> int:
     )
     Thread(target=_control, args=(reader,), daemon=True, name="script-control").start()
     exception = ""
+    failure: ipc.JsonObject = {}
+    secrets = tuple(os.environ.values())
     debugger = None
     profiler = None
     try:
@@ -182,7 +184,7 @@ def main() -> int:
             def pause(snapshot: ipc.JsonObject) -> ipc.JsonObject:
                 return request("debug.hit", snapshot)
 
-            debugger = ScriptDebugger(str(script), lines, os.environ.values(), pause)
+            debugger = ScriptDebugger(str(script), lines, secrets, pause)
             debugger.run(execute)
         elif mode == "profile":
             profiler = cProfile.Profile()
@@ -195,10 +197,10 @@ def main() -> int:
     except SystemExit as error:
         if error.code not in (0, None):
             exception = "SystemExit"
+            failure = failure_snapshot(str(script), error, secrets)
     except BaseException as error:
-        exception = type(error).__name__ if mode == "run" else "ScriptError"
-        if debugger is not None:
-            _send(ipc.Request(uuid4(), "debug.failure", debugger.failure(error.__traceback__)))
+        failure = failure_snapshot(str(script), error, secrets)
+        exception = str(failure["exception"]) if mode == "run" else "ScriptError"
     try:
         if profiler is not None:
             _send(
@@ -208,7 +210,7 @@ def main() -> int:
                     profile_report(profiler, str(script), os.environ.values()),
                 )
             )
-        _send(ipc.Request(uuid4(), "finished", {"exception": exception}))
+        _send(ipc.Request(uuid4(), "finished", {"exception": exception, "failure": failure}))
     except OSError:
         return 2
     return int(bool(exception))

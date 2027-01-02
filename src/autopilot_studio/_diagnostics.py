@@ -6,11 +6,13 @@ import re
 import sys
 from collections.abc import Callable, Iterable
 from itertools import islice
-from types import CodeType, FrameType, TracebackType
+from pathlib import Path
+from types import CodeType, FrameType
 from typing import TYPE_CHECKING
 
 from .contracts import ErrorCode, RunError
 from .ipc import JsonObject, JsonValue
+from .windows import WindowError
 
 if TYPE_CHECKING:
     from _typeshed import TraceFunction
@@ -18,6 +20,14 @@ if TYPE_CHECKING:
 STEPS = ("continue", "into", "over", "out")
 _MASK = "•••"
 _SENSITIVE = re.compile(r"password|passwd|secret|token|key|credential|auth|cookie|pin|otp", re.I)
+_ERROR_SOURCES = {
+    str(Path(__file__).with_name(name)): source
+    for name, source in (
+        ("ocr.py", "ocr"),
+        ("windows.py", "window"),
+        ("desktop.py", "window"),
+    )
+}
 
 
 def diagnostic_options(mode: JsonValue, lines: JsonValue) -> tuple[str, tuple[int, ...]]:
@@ -56,6 +66,106 @@ def _label(name: str, secrets: frozenset[str]) -> str:
     )
 
 
+def _frame(frame: FrameType, line: int, secrets: frozenset[str]) -> JsonObject:
+    variables: list[JsonValue] = [
+        {"name": _label(name, secrets), "value": preview_value(name, value, secrets)}
+        for name, value in islice(frame.f_locals.items(), 48)
+        if type(name) is str and not name.startswith("__")
+    ]
+    return {"function": _label(frame.f_code.co_name, secrets), "line": line, "variables": variables}
+
+
+def failure_snapshot(filename: str, error: BaseException, secrets: Iterable[str]) -> JsonObject:
+    hidden = frozenset(secret for secret in secrets if secret)
+    frames: list[JsonValue] = []
+    source = "script"
+    trace = error.__traceback__
+    while trace is not None:
+        path = trace.tb_frame.f_code.co_filename
+        if path == filename:
+            frames.append(_frame(trace.tb_frame, trace.tb_lineno, hidden))
+            if len(frames) > 16:
+                frames.pop(0)
+        elif path in _ERROR_SOURCES:
+            source = _ERROR_SOURCES[path]
+        trace = trace.tb_next
+    name = _label(type(error).__name__, hidden)
+    code = error.code if isinstance(error, (RunError, WindowError)) else None
+    return {
+        "frames": list(reversed(frames)),
+        "source": source,
+        "exception": "ScriptError" if name == _MASK else name,
+        "code": code.value if isinstance(code, ErrorCode) else None,
+    }
+
+
+def redact_output(text: str, secrets: tuple[str, ...]) -> str:
+    for secret in secrets:
+        if secret in text:
+            text = text.replace(secret, _MASK)
+    return text
+
+
+def output_secrets(environment: Iterable[tuple[str, str]]) -> tuple[str, ...]:
+    return tuple(
+        sorted(
+            {
+                part
+                for name, value in environment
+                if _SENSITIVE.search(name)
+                for part in value.splitlines()
+                if part
+            },
+            key=len,
+            reverse=True,
+        )
+    )
+
+
+def failure_fields(value: JsonValue) -> JsonObject:
+    if not isinstance(value, dict):
+        return {}
+    name, source, code = value.get("exception"), value.get("source"), value.get("code")
+    frames: list[JsonValue] = []
+    rows = value.get("frames")
+    if isinstance(rows, list):
+        for row in rows[:16]:
+            if not isinstance(row, dict):
+                continue
+            function, line, entries = row.get("function"), row.get("line"), row.get("variables")
+            if not isinstance(function, str) or type(line) is not int or not 1 <= line <= 1_000_000:
+                continue
+            variables: list[JsonValue] = []
+            if isinstance(entries, list):
+                for entry in entries[:48]:
+                    if not isinstance(entry, dict) or not isinstance(key := entry.get("name"), str):
+                        continue
+                    preview = entry.get("value")
+                    allowed = (
+                        isinstance(preview, str)
+                        and len(preview) <= 32
+                        and (
+                            preview in ("None", "True", "False")
+                            or re.fullmatch(r"[-+0-9.e]+", preview)
+                        )
+                    )
+                    variables.append(
+                        {
+                            "name": _label(key, frozenset()),
+                            "value": preview if allowed and not _SENSITIVE.search(key) else _MASK,
+                        }
+                    )
+            frames.append(
+                {"function": _label(function, frozenset()), "line": line, "variables": variables}
+            )
+    return {
+        "frames": frames,
+        "exception": _label(name, frozenset()) if isinstance(name, str) else _MASK,
+        "source": source if source in ("ocr", "window") else "script",
+        "code": code if isinstance(code, str) and code in ErrorCode else None,
+    }
+
+
 class ScriptDebugger:
     def __init__(
         self,
@@ -70,28 +180,6 @@ class ScriptDebugger:
         self.pause = pause
         self.step = "continue"
         self.depth = 0
-
-    def _frame(self, frame: FrameType, line: int) -> JsonObject:
-        variables: list[JsonValue] = [
-            {"name": _label(name, self.secrets), "value": preview_value(name, value, self.secrets)}
-            for name, value in islice(frame.f_locals.items(), 48)
-            if type(name) is str and not name.startswith("__")
-        ]
-        return {
-            "function": _label(frame.f_code.co_name, self.secrets),
-            "line": line,
-            "variables": variables,
-        }
-
-    def failure(self, trace: TracebackType | None) -> JsonObject:
-        frames: list[JsonValue] = []
-        while trace is not None:
-            if trace.tb_frame.f_code.co_filename == self.filename:
-                frames.append(self._frame(trace.tb_frame, trace.tb_lineno))
-                if len(frames) > 16:
-                    frames.pop(0)
-            trace = trace.tb_next
-        return {"frames": list(reversed(frames))}
 
     def trace(self, frame: FrameType, event: str, arg: object) -> TraceFunction | None:
         if frame.f_code.co_filename != self.filename:
@@ -114,7 +202,7 @@ class ScriptDebugger:
         )
         if stepping or frame.f_lineno in self.lines:
             reply = self.pause(
-                {"frames": [self._frame(item, item.f_lineno) for item in stack[:16]]}
+                {"frames": [_frame(item, item.f_lineno, self.secrets) for item in stack[:16]]}
             )
             step = reply.get("step")
             self.step = step if isinstance(step, str) and step in STEPS else "continue"

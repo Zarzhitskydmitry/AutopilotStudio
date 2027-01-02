@@ -10,6 +10,7 @@ from uuid import uuid4
 from autopilot_studio._diagnostics import (
     ScriptDebugger,
     diagnostic_options,
+    failure_snapshot,
     preview_value,
     profile_report,
 )
@@ -110,7 +111,7 @@ class DiagnosticTests(unittest.TestCase):
         try:
             debugger.run(lambda: exec(source, {}))
         except RuntimeError as error:
-            failure = debugger.failure(error.__traceback__)
+            failure = failure_snapshot("fixture.py", error, ())
         else:
             self.fail("Expected the fixture to raise")
         self.assertEqual([frames[0]["line"] for frames in stops], [4, 2, 3, 5])
@@ -165,11 +166,10 @@ class DiagnosticTests(unittest.TestCase):
             "fixture.py",
             "exec",
         )
-        debugger = ScriptDebugger("fixture.py", (), (), lambda _: {})
         try:
             exec(source, {})
         except ValueError as error:
-            frames = debugger.failure(error.__traceback__)["frames"]
+            frames = failure_snapshot("fixture.py", error, ())["frames"]
         else:
             self.fail("Expected an exception")
         self.assertEqual(len(frames), 16)

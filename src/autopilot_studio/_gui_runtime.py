@@ -101,6 +101,7 @@ def _command(
 class RunPanel(QWidget):
     delivered = Signal(str, str, object)
     diagnostic_changed = Signal(object)
+    failure_changed = Signal(object)
     permissions_changed = Signal(str, object)
 
     def __init__(self, text: Callable[[str], str], namespace: str) -> None:
@@ -136,6 +137,7 @@ class RunPanel(QWidget):
                 "restart",
                 "refresh",
                 "permissions",
+                "errors",
                 "emergency",
                 "allow_launch",
             )
@@ -171,7 +173,7 @@ class RunPanel(QWidget):
             top.addWidget(widget)
         top.addStretch()
         for index, name in enumerate(
-            (*_COMMANDS, "refresh", "permissions", "emergency", "allow_launch")
+            (*_COMMANDS, "refresh", "permissions", "errors", "emergency", "allow_launch")
         ):
             controls.addWidget(self.buttons[name], index // 3, index % 3)
         controls.setColumnStretch(3, 1)
@@ -228,6 +230,7 @@ class RunPanel(QWidget):
     def _details(self) -> None:
         info = self._selected_info
         self.diagnostic_changed.emit(info.get("diagnostics", {}))
+        self.failure_changed.emit(info if self.connected else {})
         if not info:
             self.details.setText(self.text("no_run_selected"))
             return
@@ -325,6 +328,7 @@ class RunPanel(QWidget):
                     self._show_notice("runtime_idle")
                 self.connected = False
                 self.permissions_changed.emit("", {})
+                self.failure_changed.emit({})
             self.polling = False
         else:
             if operation == "emergency-stop":

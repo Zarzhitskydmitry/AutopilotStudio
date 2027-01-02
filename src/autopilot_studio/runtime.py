@@ -1,6 +1,7 @@
 """Local dispatcher state and supervision of isolated script processes."""
 
 import math
+import os
 import re
 import subprocess
 import sys
@@ -19,7 +20,7 @@ from uuid import UUID, uuid4
 
 from . import ipc
 from ._desktop_broker import DesktopBroker, DesktopGrant, DesktopOwner
-from ._diagnostics import STEPS, diagnostic_options
+from ._diagnostics import STEPS, diagnostic_options, failure_fields, output_secrets, redact_output
 from ._permissions import (
     PermissionBroker,
     PermissionLease,
@@ -130,6 +131,7 @@ class _Run:
     debug_request: UUID | None = None
     recovery_pause: tuple[UUID, float] | None = None
     diagnostic_data: ipc.JsonObject = field(default_factory=dict)
+    error_diagnostics: ipc.JsonObject = field(default_factory=dict)
 
 
 def checkpoint() -> None:
@@ -470,7 +472,9 @@ class RunManager:
                 run.cleanup,
                 run.failure,
                 run.spec.script,
-                self.diagnostics(instance) if run.spec.diagnostic != "run" else None,
+                self.diagnostics(instance)
+                if run.spec.diagnostic != "run" or run.error_diagnostics
+                else None,
             )
 
     def journal(self, instance: InstanceId) -> tuple[JournalEntry, ...]:
@@ -523,6 +527,12 @@ class RunManager:
             run = self._lookup(instance)
             return {
                 **run.diagnostic_data,
+                **(
+                    {"frames": run.error_diagnostics["frames"]}
+                    if run.spec.diagnostic == "debug" and run.error_diagnostics
+                    else {}
+                ),
+                **({"failure": run.error_diagnostics} if run.error_diagnostics else {}),
                 "mode": run.spec.diagnostic,
                 "waiting": run.debug_request is not None,
             }
@@ -776,10 +786,7 @@ class RunManager:
                 self._state(run, InstanceState.PAUSED)
             elif run.status.state != InstanceState.STOPPING:
                 self._send_command(run, ipc.Success(accepted.request_id, {"step": "continue"}))
-        elif (accepted.name, run.spec.diagnostic) in (
-            ("debug.failure", "debug"),
-            ("profile.report", "profile"),
-        ):
+        elif accepted.name == "profile.report" and run.spec.diagnostic == "profile":
             run.diagnostic_data = accepted.arguments
         elif accepted.name == "finished":
             error = accepted.arguments.get("exception")
@@ -789,7 +796,15 @@ class RunManager:
                 name = (
                     error if re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]{0,63}", error) else "ScriptError"
                 )
-                run.failure = OperationError(ErrorCode.TARGET_UNAVAILABLE, f"Script raised {name}")
+                if run.status.state != InstanceState.STOPPING:
+                    run.error_diagnostics = failure_fields(accepted.arguments.get("failure"))
+                    reported = run.error_diagnostics.get("code")
+                    code = (
+                        ErrorCode(reported)
+                        if isinstance(reported, str)
+                        else ErrorCode.TARGET_UNAVAILABLE
+                    )
+                    run.failure = OperationError(code, f"Script raised {name}")
             self._begin_stop(run, False, notify=False)
         elif run.status.state != InstanceState.STOPPING:
             raise ipc.ProtocolError("Unexpected worker command")
@@ -876,7 +891,12 @@ class RunManager:
             readers.append(reader)
             reader.start()
             if process.stderr is not None:
-                logger = Thread(target=self._read_output, args=(run, process), daemon=True)
+                env = (
+                    run.spec.environment if run.spec.environment is not None else os.environ.items()
+                )
+                logger = Thread(
+                    target=self._read_output, args=(run, process, output_secrets(env)), daemon=True
+                )
                 readers.append(logger)
                 logger.start()
             session = ipc.ServerSession()
@@ -1002,13 +1022,13 @@ class RunManager:
             if process.stdin is not None:
                 cleanup.callback(process.stdin.close)
             process.wait(timeout=self._cleanup_timeout)
+            for stream in (process.stdout, process.stderr):
+                if stream is not None:
+                    cleanup.callback(stream.close)
             for reader in readers:
                 reader.join(max(0, deadline - monotonic()))
             if any(reader.is_alive() for reader in readers):
                 raise TimeoutError("Worker pipe readers did not finish")
-            for stream in (process.stdout, process.stderr):
-                if stream is not None:
-                    cleanup.callback(stream.close)
 
     def _terminated(self, run: _Run, exit_code: int | None, confirmed: bool) -> None:
         with self._condition:
@@ -1063,14 +1083,27 @@ class RunManager:
                 self._runs.pop(self._history.popleft(), None)
             self._complete_emergency()
 
-    def _read_output(self, run: _Run, process: subprocess.Popen[bytes] | RestrictedProcess) -> None:
+    def _read_output(
+        self,
+        run: _Run,
+        process: subprocess.Popen[bytes] | RestrictedProcess,
+        secrets: tuple[str, ...],
+    ) -> None:
         assert process.stderr is not None
         try:
             while chunk := process.stderr.readline(1024):
+                if len(chunk) == 1024 and not chunk.endswith(b"\n"):
+                    while chunk and not chunk.endswith(b"\n"):
+                        chunk = process.stderr.readline(1024)
+                    continue
                 text = chunk.decode("utf-8", "replace").rstrip("\r\n")
                 text = "".join(char for char in text if char.isprintable() or char == "\t")
                 with self._condition:
-                    run.log.append(JournalEntry(datetime.now(timezone.utc), "output", text))
+                    run.log.append(
+                        JournalEntry(
+                            datetime.now(timezone.utc), "output", redact_output(text, secrets)
+                        )
+                    )
         except OSError:
             return
 

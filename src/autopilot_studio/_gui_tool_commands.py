@@ -1,6 +1,7 @@
 """Read-only desktop operations behind the workspace tools."""
 
 from dataclasses import dataclass
+from os.path import isreserved
 from pathlib import Path
 from threading import Event
 
@@ -47,6 +48,50 @@ def load_template(path: str) -> api.Template:
 def list_windows() -> tuple[WindowCandidate, ...]:
     with api.WindowManager() as windows:
         return tuple(sorted(windows.find_windows(), key=lambda item: item.title.casefold()))
+
+
+def screenshot_destination(path: Path) -> Path:
+    if (
+        not path.is_absolute()
+        or len(path.drive) != 2
+        or isreserved(path.name)
+        or path.suffix.lower() != ".png"
+    ):
+        raise ValueError("Choose a local PNG destination")
+    from ctypes.wintypes import LPCWSTR, UINT
+
+    from ._kernel_win32 import _api, _kernel
+
+    drive_type = _api(_kernel, "GetDriveTypeW", UINT, LPCWSTR)
+    if drive_type(path.anchor) != 3:
+        raise ValueError("Choose a local fixed drive")
+    parent = path.parent.resolve(strict=True)
+    if not parent.is_dir() or drive_type(parent.anchor) != 3:
+        raise ValueError("Choose a local destination directory")
+    destination = parent / path.name
+    if destination.exists() or destination.is_symlink():
+        raise FileExistsError(destination)
+    return destination
+
+
+def save_error_screenshot(candidate: WindowCandidate, destination: Path, cancel: Event) -> None:
+    def authorize() -> None:
+        if cancel.is_set():
+            raise api.CaptureError(ErrorCode.CANCELLED, "Screenshot cancelled")
+        if screenshot_destination(destination) != destination:
+            raise api.CaptureError(ErrorCode.ACCESS_DENIED, "Screenshot destination changed")
+
+    authorize()
+    with api.Studio(capture_method=api.CaptureMethod.WGC) as studio:
+        window = studio.windows.select(candidate)
+        frame = studio.capture(window=window, client_only=True, cancel=cancel)
+        studio.frames.export(
+            studio.owner,
+            frame,
+            destination,
+            authorize=lambda path: path == destination,
+            before_publish=authorize,
+        )
 
 
 def _box(rect: api.Rect) -> Area:

@@ -12,6 +12,7 @@ from ._capture_win32 import (
     _affinity,
     _check_input_desktop,
     _cloaked,
+    _screen_rect,
 )
 from ._dxgi_win32 import (
     _BGRA8,
@@ -31,11 +32,12 @@ from ._dxgi_win32 import (
     _texture_box,
     _TextureDescription,
 )
-from ._win32 import _api, _minimized, _physical_pixels, _visible
+from ._win32 import _api, _minimized, _physical_pixels, _user, _visible
 from .capture import CaptureError, _contains
 from .contracts import ErrorCode, Rect
 
 _COM = c.WinDLL("combase")
+_get_window_rect = _api(_user, "GetWindowRect", w.BOOL, w.HWND, c.POINTER(w.RECT))
 _OUT = c.POINTER(_PTR)
 _CAPTURE = "Windows.Graphics.Capture."
 _ITEM_INTEROP = _iid("3628e81b-3cac-4c60-b7f4-23ce0e0c3356")
@@ -107,6 +109,14 @@ def _monitor_handle(monitor: Rect) -> int:
     if not handle:
         raise CaptureError(ErrorCode.TARGET_UNAVAILABLE, "Selected monitor is no longer available")
     return int(handle)
+
+
+def _full_window_bounds(handle: int) -> Rect:
+    bounds = w.RECT()
+    with _physical_pixels():
+        if not _get_window_rect(handle, c.byref(bounds)):
+            raise CaptureError(ErrorCode.TARGET_UNAVAILABLE, "Cannot read full window bounds")
+    return _screen_rect(bounds)
 
 
 class WindowsGraphicsCapture(DesktopGeometry):
@@ -193,8 +203,24 @@ def _capture(
             _method(item, 7, _HRESULT, c.POINTER(_Size))(item, c.byref(size)),
             "GraphicsCaptureItem::Size",
         )
+        visible_source = source
         if (size.width, size.height) != (source.width, source.height):
-            raise CaptureError(ErrorCode.TARGET_UNAVAILABLE, "WGC source geometry does not match")
+            # Some WGC versions include the invisible resize border in the source.
+            full = _full_window_bounds(handle) if window else source
+            if (size.width, size.height) != (full.width, full.height) or not _contains(
+                full, source
+            ):
+                raise CaptureError(
+                    ErrorCode.TARGET_UNAVAILABLE, "WGC source geometry does not match"
+                )
+            source = full
+            verify_visible = verify
+
+            def verify() -> None:
+                verify_visible()
+                if _full_window_bounds(handle) != full:
+                    raise CaptureError(ErrorCode.TARGET_UNAVAILABLE, "Window geometry changed")
+
         guard()
 
         device, context, graphics = _PTR(), _PTR(), _PTR()
@@ -246,7 +272,9 @@ def _capture(
                 )
                 if frame:
                     frame_handles.callback(_close, frame)
-                    pixels = _copy_frame(frame, source, bounds, readback, guard, frame_handles)
+                    pixels = _copy_frame(
+                        frame, source, visible_source, bounds, readback, guard, frame_handles
+                    )
                     verify()
                     _check_input_desktop()
                     guard()
@@ -257,6 +285,7 @@ def _capture(
 def _copy_frame(
     frame: c.c_void_p,
     source: Rect,
+    visible_source: Rect,
     bounds: Rect,
     readback: _Readback,
     guard: Callable[[], None],
@@ -267,7 +296,12 @@ def _copy_frame(
         _method(frame, 8, _HRESULT, c.POINTER(_Size))(frame, c.byref(size)),
         "Direct3D11CaptureFrame::ContentSize",
     )
-    if (size.width, size.height) != (source.width, source.height):
+    frame_size = size.width, size.height
+    if frame_size == (source.width, source.height):
+        content = source
+    elif frame_size == (visible_source.width, visible_source.height):
+        content = visible_source
+    else:
         raise CaptureError(ErrorCode.TARGET_UNAVAILABLE, "WGC frame geometry changed")
     surface, texture = _PTR(), _PTR()
     owned.callback(_release, surface)
@@ -284,9 +318,9 @@ def _copy_frame(
     )
     desc = _TextureDescription()
     _method(texture, 10, None, c.POINTER(_TextureDescription))(texture, c.byref(desc))
-    if desc.format != _BGRA8 or (desc.width, desc.height) != (size.width, size.height):
+    if desc.format != _BGRA8 or (desc.width, desc.height) != (source.width, source.height):
         raise CaptureError(
             ErrorCode.TARGET_UNAVAILABLE, "Unexpected WGC texture geometry or format"
         )
-    box = _texture_box(source, bounds, _IDENTITY)
+    box = _texture_box(content, bounds, _IDENTITY)
     return readback.copy(texture, box, _IDENTITY, guard)
