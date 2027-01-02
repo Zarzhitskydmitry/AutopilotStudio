@@ -5,7 +5,7 @@ from ctypes import wintypes as w
 from threading import Event
 from time import monotonic, sleep
 
-from ._win32 import _api, _kernel
+from ._kernel_win32 import _api, _kernel
 
 _advapi = c.WinDLL("advapi32", use_last_error=True)
 _invalid = c.c_void_p(-1).value

@@ -106,7 +106,7 @@ class DispatcherContractTests(unittest.TestCase):
     @unittest.skipUnless(dispatcher.sys.platform == "win32", "requires Windows adapter wiring")
     def test_independent_watchdog_and_hotkey_configuration(self):
         signal = self.manager.emergency_stop
-        with patch.object(dispatcher, "EmergencyHotkey") as hotkey:
+        with patch("autopilot_studio._hotkey_win32.EmergencyHotkey") as hotkey:
             self.assertIsNone(dispatcher._hotkey("OFF", self.manager))
             with self.assertRaises(ValueError):
                 dispatcher._hotkey("ctrl+ctrl+f10", self.manager)
@@ -116,7 +116,7 @@ class DispatcherContractTests(unittest.TestCase):
         with (
             patch.dict(os.environ, {"AUTOPILOT_STUDIO_STATE_DIR": str(Path.cwd())}),
             patch.object(dispatcher._run_pipe, "Listener") as listener,
-            patch.object(dispatcher, "DesktopWatchdog") as watchdog,
+            patch("autopilot_studio._desktop_watchdog.DesktopWatchdog") as watchdog,
             patch.object(dispatcher, "_hotkey") as configured,
             patch.object(dispatcher, "_serve_connections") as connections,
         ):

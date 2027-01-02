@@ -5,7 +5,7 @@ from ctypes import wintypes as w
 from time import monotonic, sleep
 from typing import Protocol
 
-from ._win32 import _api, _kernel
+from ._kernel_win32 import _api, _kernel
 
 _create = _api(_kernel, "CreateJobObjectW", w.HANDLE, c.c_void_p, w.LPCWSTR)
 _set = _api(_kernel, "SetInformationJobObject", w.BOOL, w.HANDLE, c.c_int, c.c_void_p, w.DWORD)

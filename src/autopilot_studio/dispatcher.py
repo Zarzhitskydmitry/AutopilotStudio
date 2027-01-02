@@ -11,7 +11,7 @@ from pathlib import Path
 from threading import Event, Lock, RLock, Thread, current_thread
 from time import monotonic, sleep
 from types import TracebackType
-from typing import Self
+from typing import TYPE_CHECKING, Self
 from uuid import UUID, uuid4
 
 from . import ipc
@@ -25,8 +25,10 @@ from .windows import WindowError
 
 if sys.platform == "win32":
     from . import _run_pipe
+
+if TYPE_CHECKING:
     from ._desktop_watchdog import DesktopWatchdog
-    from ._hotkey_win32 import EmergencyHotkey, HotkeyModifiers
+    from ._hotkey_win32 import EmergencyHotkey
 
 _ROOT = str(Path(__file__).resolve().parents[1])
 _BOOTSTRAP = "import sys; sys.path.insert(0,sys.argv.pop(1)); from autopilot_studio.dispatcher import main; sys.exit(main())"
@@ -172,7 +174,11 @@ def serve(
         emergency = _run_pipe.Listener((endpoint + ".emergency", sid), closed)
         stack.callback(emergency.close)
         state = _safety_path(namespace, sid) if independent else None
-        watchdog = DesktopWatchdog(state, namespace) if state is not None else None
+        watchdog = None
+        if state is not None:
+            from ._desktop_watchdog import DesktopWatchdog
+
+            watchdog = DesktopWatchdog(state, namespace)
         clean = False
         try:
             with RunManager(desktop_adapter=watchdog, safety_path=state) as manager:
@@ -202,6 +208,8 @@ def _safety_path(namespace: str, sid: str) -> Path:
 def _hotkey(configured: str, manager: RunManager) -> EmergencyHotkey | None:
     if configured.casefold() == "off":
         return None
+    from ._hotkey_win32 import EmergencyHotkey, HotkeyModifiers
+
     *keys, key = configured.casefold().split("+")
     modifiers = {
         "ctrl": HotkeyModifiers.CTRL,
@@ -615,9 +623,15 @@ def _launch_trust(data: ipc.JsonObject) -> tuple[TrustMode, bool, bool]:
     mode = TrustMode(_text(data["trust_mode"])) if "trust_mode" in data else None
     trusted = _flag(data.get("trusted", False))
     user = _flag(data.get("confirm_user", False))
-    if (user and mode is not TrustMode.USER) or (trusted and mode is TrustMode.USER):
+    if (user and mode is not TrustMode.USER) or (
+        trusted and mode in (TrustMode.USER, TrustMode.RESTRICTED)
+    ):
         raise ValueError("Conflicting launch authorization")
-    return authorize_launch(mode, user if mode is TrustMode.USER else trusted), trusted, user
+    return (
+        authorize_launch(mode, user if mode is TrustMode.USER else trusted, allow_restricted=True),
+        trusted,
+        user,
+    )
 
 
 def add_permission_arguments(parser: argparse.ArgumentParser) -> None:
@@ -645,7 +659,7 @@ def permission_arguments(args: argparse.Namespace) -> ipc.JsonObject:
     if args.user:
         result.update(trust_mode=TrustMode.USER.value, confirm_user=True)
     if args.restricted:
-        authorize_launch(TrustMode.RESTRICTED, False)
+        result["trust_mode"] = TrustMode.RESTRICTED.value
     if args.grant_ttl is not None:
         result["grant_ttl"] = grant_lifetime(args.grant_ttl)
     grants: ipc.JsonObject = {}

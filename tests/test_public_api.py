@@ -143,7 +143,7 @@ class StudioTests(unittest.TestCase):
                 "InputQueue",
             ):
                 factories[name] = stack.enter_context(patch.object(api, name))
-            platform = stack.enter_context(patch.object(api, "_run_pipe", create=True))
+            platform = stack.enter_context(patch("autopilot_studio._run_pipe", create=True))
             stack.enter_context(patch.object(api.sys, "platform", "win32"))
             owner_exit = Mock()
             lease = platform.Listener.return_value

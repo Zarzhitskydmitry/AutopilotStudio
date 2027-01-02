@@ -6,14 +6,14 @@ from contextlib import contextmanager
 from ctypes import wintypes as w
 from datetime import datetime, timedelta, timezone
 from ntpath import basename
-from typing import Any
 from uuid import UUID
 
+from ._kernel_win32 import _api as _api
+from ._kernel_win32 import _kernel as _kernel
 from .contracts import ErrorCode, Rect
 from .windows import ProcessInfo, WindowCandidate, WindowError, WindowState, _Bounds
 
 _user = c.WinDLL("user32", use_last_error=True)
-_kernel = c.WinDLL("kernel32", use_last_error=True)
 _ENUM_PROC = c.WINFUNCTYPE(w.BOOL, w.HWND, w.LPARAM)
 _INVALID_HANDLE = c.c_void_p(-1).value
 _FILETIME_EPOCH = datetime(1601, 1, 1, tzinfo=timezone.utc)
@@ -60,13 +60,6 @@ class _WindowInfo(c.Structure):
         ("atomWindowType", w.ATOM),
         ("wCreatorVersion", w.WORD),
     ]
-
-
-def _api(library: c.WinDLL, name: str, result: Any, *arguments: Any) -> Any:
-    function = getattr(library, name)
-    function.restype = result
-    function.argtypes = arguments
-    return function
 
 
 _snapshot = _api(_kernel, "CreateToolhelp32Snapshot", w.HANDLE, w.DWORD, w.DWORD)

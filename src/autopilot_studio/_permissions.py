@@ -18,12 +18,16 @@ class TrustMode(StrEnum):
     TRUSTED = "trusted"
 
 
-def authorize_launch(mode: TrustMode | str | None, confirmed: bool) -> TrustMode:
+def authorize_launch(
+    mode: TrustMode | str | None, confirmed: bool, *, allow_restricted: bool = False
+) -> TrustMode:
     selected = TrustMode.TRUSTED if mode is None else TrustMode(mode)
     if selected is TrustMode.RESTRICTED:
-        raise RunError(
-            ErrorCode.UNSUPPORTED, "Restricted execution requires verified Windows isolation"
-        )
+        if not allow_restricted:
+            raise RunError(
+                ErrorCode.UNSUPPORTED, "Restricted execution requires verified Windows isolation"
+            )
+        return selected
     if confirmed is not True:
         raise RunError(ErrorCode.ACCESS_DENIED, "Explicit script authorization is required")
     return selected

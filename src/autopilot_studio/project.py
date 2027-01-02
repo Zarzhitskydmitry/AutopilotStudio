@@ -1,6 +1,5 @@
 """Cooperative timers and project-scoped data for managed Python scripts."""
 
-import asyncio
 import math
 import time
 from collections.abc import Iterator
@@ -64,8 +63,10 @@ def sleep(seconds: float, *, cancel: Event | None = None) -> None:
 
 async def sleep_async(seconds: float, *, cancel: Event | None = None) -> None:
     """Wait for a timer without blocking the asyncio loop between checks."""
+    from asyncio import sleep as async_delay
+
     for interval in _intervals(_deadline(seconds), cancel):
-        await asyncio.sleep(interval)
+        await async_delay(interval)
 
 
 @dataclass(frozen=True, slots=True)
@@ -123,12 +124,14 @@ class ProjectChannel:
         self, after: int, *, timeout: float, cancel: Event | None = None
     ) -> ProjectEvent | None:
         """Wait for events with asyncio cancellation and cooperative script control."""
+        from asyncio import sleep as async_delay
+
         deadline = _deadline(timeout)
         _check(cancel)
         if (event := self._event(after)) is not None:
             return event
         for interval in _intervals(deadline, cancel):
-            await asyncio.sleep(interval)
+            await async_delay(interval)
             _check(cancel)
             if (event := self._event(after)) is not None:
                 return event

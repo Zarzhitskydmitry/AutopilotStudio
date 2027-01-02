@@ -192,8 +192,10 @@ class PermissionTests(unittest.TestCase):
             call.assert_called_with("permissions", {"instance_id": str(instance)})
             self.assertEqual(cli.main(["run", "revoke-permissions", str(instance)]), 0)
             call.assert_called_with("revoke-permissions", {"instance_id": str(instance)})
+            self.assertEqual(cli.main([*start, "--restricted"]), 0)
+            self.assertEqual(call.call_args.args[1]["trust_mode"], "restricted")
+            self.assertFalse(call.call_args.args[1]["trusted"])
             for arguments in (
-                ["--restricted"],
                 ["--user", "--capture-region", "broken"],
                 ["--user", "--grant", "bad"],
             ):

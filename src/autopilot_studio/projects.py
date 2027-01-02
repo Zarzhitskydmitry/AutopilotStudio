@@ -420,13 +420,34 @@ class Project:
 
         try:
             mode = authorize_launch(
-                trust_mode, confirm_user if trust_mode == TrustMode.USER else trusted
+                trust_mode,
+                confirm_user if trust_mode == TrustMode.USER else trusted,
+                allow_restricted=True,
             )
         except RunError as error:
             raise ProjectError(error.code, str(error)) from None
         launch = dict(self.manifest.profiles).get(profile)
         if launch is None:
             raise invalid("Unknown launch profile")
+        if mode is TrustMode.RESTRICTED:
+            if (
+                launch.variables
+                or launch.secret_refs
+                or launch.working_directory != "."
+                or self.manifest.dependencies
+                or (self.root / LOCK).exists()
+            ):
+                raise ProjectError(
+                    ErrorCode.UNSUPPORTED,
+                    "Restricted profiles use the isolated entry and provisioned runtime",
+                )
+            return RunSpec(
+                self.manifest.project_id,
+                self.path(launch.entry),
+                launch.args,
+                capture_output=capture_output,
+                trust_mode=mode,
+            )
         if mode is TrustMode.USER and launch.secret_refs:
             raise ProjectError(
                 ErrorCode.ACCESS_DENIED, "Environment secret references require trusted execution"

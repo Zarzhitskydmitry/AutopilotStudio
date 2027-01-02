@@ -237,6 +237,36 @@ class RestrictedRuntimeTests(unittest.TestCase):
             from shutil import copyfile
 
             probe = Path(copyfile(executable, container.root / executable.name))
+            for check, message in (
+                ("_access_check", "LPAC access check"),
+                ("_mitigation", "mitigation was not applied"),
+                ("_current_job", "outside its dedicated job"),
+            ):
+                with (
+                    self.subTest(check=check),
+                    patch(f"autopilot_studio._appcontainer_win32.{check}", return_value=True),
+                    self.assertRaisesRegex(OSError, message),
+                ):
+                    container.launch(probe, [])
+            with (
+                patch.object(container, "package", "S-1-15-2-1"),
+                self.assertRaisesRegex(OSError, "did not satisfy the AppContainer policy"),
+            ):
+                container.launch(probe, [])
+
+            waiting, waiting_job = container.launch(probe, [])
+            try:
+                with self.assertRaises(TimeoutError):
+                    waiting.wait(timeout=0)
+                waiting.kill()
+                self.assertNotEqual(waiting.wait(timeout=5), 0)
+            finally:
+                waiting_job.cleanup(waiting, 5)
+                waiting_job.close()
+                waiting.stdin.close()
+                waiting.stdout.close()
+                waiting.close()
+
             worker, job = container.launch(probe, [])
             try:
                 # Exercise the actual supervisor and worker-channel broker with the native

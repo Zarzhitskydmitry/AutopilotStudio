@@ -5,6 +5,7 @@ import os
 import runpy
 import site
 import sys
+from io import BytesIO, TextIOWrapper
 from pathlib import Path
 from threading import Condition, Lock, Thread, current_thread, main_thread
 from typing import BinaryIO
@@ -116,8 +117,13 @@ def main() -> int:
     global _writer
     reader = os.fdopen(os.dup(0), "rb", buffering=0)
     _writer = os.fdopen(os.dup(1), "wb", buffering=0)
-    with open(os.devnull, "rb") as null:
-        os.dup2(null.fileno(), 0)
+    try:
+        with open(os.devnull, "rb") as null:
+            os.dup2(null.fileno(), 0)
+    except PermissionError:
+        # LPAC on Windows 10 denies opening NUL. Keep the broker's duplicate private.
+        os.close(0)
+        sys.stdin = sys.__stdin__ = TextIOWrapper(BytesIO(), encoding="utf-8")  # type: ignore[misc]
     os.dup2(2, 1)
 
     _send(ipc.Hello(ipc.VERSION))

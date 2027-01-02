@@ -14,7 +14,7 @@ from queue import Empty, Full, Queue
 from threading import TIMEOUT_MAX, Condition, Event, Thread
 from time import monotonic
 from types import TracebackType
-from typing import Self
+from typing import TYPE_CHECKING, Self
 from uuid import UUID, uuid4
 
 from . import ipc
@@ -28,6 +28,7 @@ from ._permissions import (
     grant_lifetime,
 )
 from ._project_state import Grants, ProjectState
+from ._restricted_runtime import RestrictedRuntime, check_platform
 from ._secrets import SecretAddress
 from .contracts import (
     ErrorCode,
@@ -43,6 +44,9 @@ from .contracts import RunError as RunError
 from .input import ActiveInputAdapter
 from .input_queue import InputTicket
 from .windows import WindowError
+
+if TYPE_CHECKING:
+    from ._appcontainer_win32 import Container, RestrictedProcess
 
 _TERMINAL = (InstanceState.STOPPED, InstanceState.FAILED)
 _ROOT = str(Path(__file__).resolve().parents[1])
@@ -108,7 +112,8 @@ class _Run:
     permissions: PermissionLease
     started: float = field(default_factory=monotonic)
     finished: float | None = None
-    process: subprocess.Popen[bytes] | None = None
+    process: subprocess.Popen[bytes] | RestrictedProcess | None = None
+    worker_entry: Path | None = None
     thread: Thread | None = None
     log: deque[JournalEntry] = field(default_factory=lambda: deque(maxlen=128))
     control: tuple[str, OperationId, float] | None = None
@@ -165,6 +170,7 @@ class RunManager:
         self._events: deque[ipc.Event] = deque(maxlen=1024)
         self._project_state = ProjectState()
         self._permissions = PermissionBroker()
+        self._restricted_runtime = RestrictedRuntime.configured()
         self._sequence = 0
         self._closed = False
         self._desktop_adapter = desktop_adapter
@@ -208,7 +214,22 @@ class RunManager:
         trust = authorize_launch(
             spec.trust_mode,
             spec.confirm_user if spec.trust_mode == TrustMode.USER else spec.trusted,
+            allow_restricted=self._restricted_runtime is not None,
         )
+        if trust is TrustMode.RESTRICTED:
+            check_platform()
+            if (
+                spec.trusted
+                or spec.confirm_user
+                or spec.interpreter is not None
+                or spec.environment is not None
+                or spec.working_directory is not None
+                or spec.credentials
+                or spec.capture_output
+            ):
+                raise RunError(
+                    ErrorCode.UNSUPPORTED, "Restricted runs use the provisioned environment"
+                )
         lifetime = grant_lifetime(spec.grant_ttl)
         if len(spec.credentials) > 16 or any(
             key.project != spec.project_id for key in spec.credentials
@@ -662,7 +683,7 @@ class RunManager:
                 self._begin_stop(run, True)
         elif accepted.name == "ready" and run.status.state == InstanceState.STARTING:
             arguments: ipc.JsonObject = {
-                "script": str(run.spec.script),
+                "script": str(run.worker_entry or run.spec.script),
                 "args": list(run.spec.args),
             }
             if run.spec.working_directory is not None:
@@ -771,7 +792,9 @@ class RunManager:
     def _supervise(self, run: _Run) -> None:
         from ._run_job import ProcessJob
 
-        process: subprocess.Popen[bytes] | None = None
+        process: subprocess.Popen[bytes] | RestrictedProcess | None = None
+        restricted: RestrictedProcess | None = None
+        container: Container | None = None
         job: ProcessJob | None = None
         readers: list[Thread] = []
         stop_reading = Event()
@@ -782,24 +805,35 @@ class RunManager:
                 cancelled_at_launch = run.status.state == InstanceState.STOPPING
                 if cancelled_at_launch:
                     return
-            process = subprocess.Popen(
-                [
-                    str(run.spec.interpreter or sys.executable),
-                    "-I",
-                    "-S",
-                    "-B",
-                    "-u",
-                    "-c",
-                    _BOOTSTRAP,
-                    _ROOT,
-                ],
-                stdin=subprocess.PIPE,
-                stdout=subprocess.PIPE,
-                stderr=subprocess.PIPE if run.spec.capture_output else subprocess.DEVNULL,
-                creationflags=subprocess.CREATE_NO_WINDOW,
-                env=dict(run.spec.environment) if run.spec.environment is not None else None,
-            )
-            job = ProcessJob(process.pid)
+            bootstrap = ["-I", "-S", "-B", "-u", "-c", _BOOTSTRAP]
+            if run.permissions.mode is TrustMode.RESTRICTED:
+                from ._appcontainer_win32 import Container
+
+                assert self._restricted_runtime is not None
+                container = Container()
+                entry = self._restricted_runtime.stage(container.root, run.spec.script)
+                with self._condition:
+                    if run.status.state == InstanceState.STOPPING:
+                        return
+                    if monotonic() >= run.deadline:
+                        raise RunError(
+                            ErrorCode.EXECUTION_TIMEOUT, "Restricted worker readiness expired"
+                        )
+                    run.worker_entry = entry
+                    restricted, job = container.launch(
+                        container.root / "python.exe", [*bootstrap, str(container.root / "app")]
+                    )
+                    process = restricted
+            else:
+                process = subprocess.Popen(
+                    [str(run.spec.interpreter or sys.executable), *bootstrap, _ROOT],
+                    stdin=subprocess.PIPE,
+                    stdout=subprocess.PIPE,
+                    stderr=subprocess.PIPE if run.spec.capture_output else subprocess.DEVNULL,
+                    creationflags=subprocess.CREATE_NO_WINDOW,
+                    env=dict(run.spec.environment) if run.spec.environment is not None else None,
+                )
+                job = ProcessJob(process.pid)
             with self._condition:
                 run.process = process
             reader = Thread(
@@ -863,6 +897,9 @@ class RunManager:
                                 ErrorCode.TARGET_UNAVAILABLE, "Worker closed its connection"
                             )
                             self._begin_stop(run, False, notify=False)
+        except RunError as error:
+            with self._condition:
+                run.failure = OperationError(error.code, str(error))
         except (OSError, ipc.ProtocolError, ValueError) as error:
             code = (
                 ErrorCode.UNSUPPORTED
@@ -897,9 +934,24 @@ class RunManager:
                     self._broker.finish(run.status.instance_id, run.desktop, self._cleanup_timeout)
                 except OSError, WindowError, RunError, TimeoutError:
                     confirmed = False
-            self._terminated(run, process, confirmed)
+            exit_code = None
+            if process is not None:
+                try:
+                    exit_code = process.poll()
+                except OSError:
+                    confirmed = False
+            if restricted is not None:
+                restricted.close()
+            if container is not None:
+                try:
+                    container.close()
+                except OSError:
+                    confirmed = False
+            self._terminated(run, exit_code, confirmed)
 
-    def _reap(self, process: subprocess.Popen[bytes], readers: list[Thread]) -> None:
+    def _reap(
+        self, process: subprocess.Popen[bytes] | RestrictedProcess, readers: list[Thread]
+    ) -> None:
         deadline = monotonic() + self._cleanup_timeout
         with ExitStack() as cleanup:
             if process.stdin is not None:
@@ -913,16 +965,14 @@ class RunManager:
                 if stream is not None:
                     cleanup.callback(stream.close)
 
-    def _terminated(
-        self, run: _Run, process: subprocess.Popen[bytes] | None, confirmed: bool
-    ) -> None:
+    def _terminated(self, run: _Run, exit_code: int | None, confirmed: bool) -> None:
         with self._condition:
             run.cleanup = confirmed
             if run.debug_request is not None:
                 run.debug_request = None
                 run.diagnostic_data = {}
             run.finished = monotonic()
-            run.exit_code = process.poll() if process is not None else None
+            run.exit_code = exit_code
             if not confirmed:
                 self._cleanup_failed = True
                 run.failure = OperationError(
@@ -968,7 +1018,7 @@ class RunManager:
                 self._runs.pop(self._history.popleft(), None)
             self._complete_emergency()
 
-    def _read_output(self, run: _Run, process: subprocess.Popen[bytes]) -> None:
+    def _read_output(self, run: _Run, process: subprocess.Popen[bytes] | RestrictedProcess) -> None:
         assert process.stderr is not None
         try:
             while chunk := process.stderr.readline(1024):
@@ -981,7 +1031,7 @@ class RunManager:
 
 
 def _read_worker(
-    process: subprocess.Popen[bytes],
+    process: subprocess.Popen[bytes] | RestrictedProcess,
     inbox: Queue[ipc.Message | Exception],
     drained: Event,
     stop: Event,

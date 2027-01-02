@@ -4,7 +4,7 @@ import sys
 from contextlib import ExitStack
 from threading import Event, Lock
 from types import TracebackType
-from typing import Self
+from typing import TYPE_CHECKING, Self
 from uuid import uuid4
 
 from . import _script_worker
@@ -42,7 +42,6 @@ from .contracts import (
     Window,
 )
 from .desktop import DesktopFrame, DesktopWindow, ManagedDesktop
-from .dispatcher import RuntimeClient
 from .input import InputController
 from .input_queue import InputQueue
 from .ocr import LocalOcr, OcrAdapter, OcrMode, OcrOptions, OcrService, TesseractOcr, WindowsOcr
@@ -69,8 +68,8 @@ from .vision import SearchOptions, Template, TemplateMatch, TemplateMatcher
 from .watch import CaptureTarget, FrameWatcher, WaitOptions
 from .windows import WindowError, WindowManager
 
-if sys.platform == "win32":
-    from . import _run_pipe
+if TYPE_CHECKING:
+    from .dispatcher import RuntimeClient as RuntimeClient
 
 API_VERSION = "0.1.0"
 
@@ -148,6 +147,14 @@ __all__ = [
     "sleep",
     "sleep_async",
 ]
+
+
+def __getattr__(name: str) -> "type[RuntimeClient]":
+    if name == "RuntimeClient":
+        from .dispatcher import RuntimeClient
+
+        return RuntimeClient
+    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
 
 
 class Studio:
@@ -267,6 +274,8 @@ class Studio:
     def _open_input(self) -> InputQueue:
         if sys.platform != "win32":
             raise WindowError(ErrorCode.UNSUPPORTED, "Physical input requires Windows")
+        from . import _run_pipe
+
         # An exclusive local listener reserves the input queue for this Windows logon.
         with ExitStack() as acquisition:
             try:
