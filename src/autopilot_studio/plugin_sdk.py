@@ -57,6 +57,7 @@ class PluginManifest:
     entry: str
     operations: tuple[PluginOperation, ...]
     panels: tuple[PluginPanel, ...]
+    dependencies: tuple[tuple[str, str], ...] = ()
 
     def documentation(self) -> tuple[tuple[str, str], ...]:
         return (
@@ -133,12 +134,16 @@ def read_manifest(path: Path) -> PluginManifest:
     """Validate local metadata without importing the plugin or opening its binary."""
     with path.open("rb") as stream:
         raw = stream.read(65537)
+    return parse_manifest(raw)
+
+
+def parse_manifest(raw: bytes) -> PluginManifest:
     if len(raw) > 65536:
         raise ValueError("Plugin manifest exceeds 64 KiB")
     data = _record(
         json_object(raw),
         {"id", "version", "api", "runtime", "entry", "operations"},
-        {"abi", "panels", "permissions"},
+        {"abi", "panels", "permissions", "dependencies"},
     )
     runtime = data["runtime"]
     if data["api"] != PLUGIN_API_VERSION or runtime not in ("python", "rust"):
@@ -193,11 +198,22 @@ def read_manifest(path: Path) -> PluginManifest:
     if len({panel.id for panel in panels}) != len(panels):
         raise ValueError("Plugin panels must have unique identifiers")
     assert isinstance(runtime, str)
+    plugin_id = _identifier(data["id"], _PLUGIN_ID)
+    dependencies = []
+    for row in _rows(data.get("dependencies", [])):
+        record = _record(row, {"id", "version"})
+        dependencies.append(
+            (_identifier(record["id"], _PLUGIN_ID), _identifier(record["version"], _VERSION))
+        )
+    targets = {identifier for identifier, _ in dependencies}
+    if plugin_id in targets or len(targets) != len(dependencies):
+        raise ValueError("Plugin dependencies must have unique IDs and exclude the plugin itself")
     return PluginManifest(
-        _identifier(data["id"], _PLUGIN_ID),
+        plugin_id,
         _identifier(data["version"], _VERSION),
         runtime,
         entry,
         tuple(operations),
         tuple(panels),
+        tuple(dependencies),
     )

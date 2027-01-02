@@ -60,6 +60,17 @@ def _verify_dll(data: bytes) -> None:
     raise RunError(ErrorCode.UNSUPPORTED, "Native plugin must be a Windows x64 DLL")
 
 
+def artifact_limit(manifest: PluginManifest) -> int:
+    return _MAX_NATIVE_BYTES if manifest.runtime == "rust" else _MAX_PYTHON_BYTES
+
+
+def validate_artifact(manifest: PluginManifest, payload: bytes) -> None:
+    if not 0 < len(payload) <= artifact_limit(manifest):
+        raise ValueError("Invalid plugin artifact size")
+    if manifest.runtime == "rust":
+        _verify_dll(payload)
+
+
 class PluginRegistry:
     """Explicit, in-memory registration. Plugins always execute in LPAC."""
 
@@ -77,20 +88,18 @@ class PluginRegistry:
         entry = path.with_name(manifest.entry)
         if entry.resolve(strict=True) != entry or entry.is_symlink():
             raise ValueError("Plugin entry must be a local adjacent file")
-        native = manifest.runtime == "rust"
-        limit = _MAX_NATIVE_BYTES if native else _MAX_PYTHON_BYTES
         with entry.open("rb") as stream:
-            payload = stream.read(limit + 1)
-        if not 0 < len(payload) <= limit:
-            raise ValueError("Invalid plugin artifact size")
-        if native:
-            _verify_dll(payload)
+            payload = stream.read(artifact_limit(manifest) + 1)
+        return manifest, self.register_snapshot(manifest, payload)
+
+    def register_snapshot(self, manifest: PluginManifest, payload: bytes) -> str:
+        validate_artifact(manifest, payload)
         digest = sha256(payload).hexdigest()
         with self._lock:
             if manifest.id in self._plugins or len(self._plugins) >= 8:
                 raise ValueError("Duplicate plugin ID or registry capacity exceeded")
             self._plugins[manifest.id] = _Registered(manifest, payload, digest)
-        return manifest, digest
+        return digest
 
     def _get(self, plugin: str) -> _Registered:
         item = self._plugins.get(plugin)

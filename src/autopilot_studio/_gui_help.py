@@ -18,7 +18,7 @@ from PySide6.QtWidgets import (
 
 from .catalog import OperationInfo, operations
 from .contracts import RunError
-from .plugin_sdk import read_manifest
+from .plugin_sdk import PluginManifest, read_manifest
 
 _EXAMPLES = (
     (
@@ -57,6 +57,7 @@ class HelpPanel(QWidget):
         self.details.setReadOnly(True)
         self.documents: list[tuple[str, str]] = []
         self.plugin_documents: tuple[tuple[str, str], ...] = ()
+        self.installed_documents: tuple[tuple[str, str], ...] = ()
         self.open_plugin = QPushButton()
         self.plugin_status = QLabel()
         self.plugin_status.setTextFormat(Qt.TextFormat.PlainText)
@@ -116,7 +117,7 @@ class HelpPanel(QWidget):
         documents = [
             *examples,
             *((item.name, self._format(item)) for item in self.catalog),
-            *self.plugin_documents,
+            *dict((*self.installed_documents, *self.plugin_documents)).items(),
         ]
         self.documents = [
             (name, body)
@@ -143,6 +144,12 @@ class HelpPanel(QWidget):
         path, _ = QFileDialog.getOpenFileName(self, self.open_plugin.text(), "", "JSON (*.json)")
         if path:
             self.load_plugin_help(Path(path))
+
+    def set_installed_plugins(self, manifests: list[PluginManifest]) -> None:
+        self.installed_documents = tuple(
+            item for manifest in manifests for item in manifest.documentation()
+        )
+        self._filter()
 
     def load_plugin_help(self, path: Path) -> bool:
         try:

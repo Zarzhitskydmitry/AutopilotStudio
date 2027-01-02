@@ -39,6 +39,7 @@ from ._gui_errors import ErrorPanel
 from ._gui_help import HelpPanel
 from ._gui_performance import PerformancePanel
 from ._gui_permissions import PermissionPanel
+from ._gui_plugins import PluginDialog
 from ._gui_runtime import RunPanel
 from ._gui_tools import ToolsPanel
 from ._permissions import TrustMode
@@ -46,6 +47,7 @@ from ._project_environment import ProjectEnvironment
 from ._project_files import LOCK, MANIFEST, read_bytes, write_bytes
 from .contracts import RunError
 from .ipc import JsonObject, JsonValue
+from .plugin_manager import PluginManager
 from .projects import AutosaveBuffer, Project, ProjectError, Source
 
 _AREA = Qt.DockWidgetArea
@@ -81,6 +83,7 @@ _TEXT = {
     "editor": ("Редактор", "Editor"),
     "tools": ("Инструменты", "Tools"),
     "help": ("Справка", "Help"),
+    "plugins": ("Плагины…", "Plugins…"),
     "project": ("Проект", "Project"),
     "target": ("Целевое окно", "Target window"),
     "runs": ("Экземпляры", "Instances"),
@@ -328,6 +331,8 @@ class Workspace(QMainWindow):
         empty_layout.addStretch()
         self.stack.addWidget(empty)
         self.setCentralWidget(self.stack)
+        self.plugin_manager = PluginManager()
+        self.plugin_dialog: PluginDialog | None = None
         self._build_navigation()
         self.tools = ToolsPanel(lambda: self.language == "en", self._insert_tool_code)
         self.errors = ErrorPanel(self.runtime, self.tools.selected_candidate, self._confirm)
@@ -442,6 +447,7 @@ class Workspace(QMainWindow):
         self.project_actions["open_script"].setShortcut(QKeySequence.StandardKey.Open)
         self.project_actions["save_file"].setShortcut(QKeySequence.StandardKey.Save)
         self.file_menu.addSeparator()
+        self.plugin_action = self.file_menu.addAction("", self._show_plugins)
         self.breakpoint_action = self.file_menu.addAction("", self._toggle_breakpoint)
         self.breakpoint_action.setShortcut(QKeySequence("F9"))
         self.exit_action = self.file_menu.addAction("", self.close)
@@ -493,6 +499,7 @@ class Workspace(QMainWindow):
         self.pages_menu.setTitle(self._text("pages"))
         self.exit_action.setText(self._text("exit"))
         self.close_action.setText(self._text("close_tab"))
+        self.plugin_action.setText(self._text("plugins"))
         self.reset_action.setText(self._text("reset"))
         for key, action in self.project_actions.items():
             action.setText(self._text(key))
@@ -1079,7 +1086,31 @@ class Workspace(QMainWindow):
         if self._confirm(self._text("allow_prompt")):
             self.runtime.submit("allow-launch", {"confirm": True})
 
+    def _refresh_plugin_help(self) -> None:
+        try:
+            plugins = self.plugin_manager.installed()
+        except RunError, ValueError:
+            return
+        self.help_panel.set_installed_plugins([item.manifest for item in plugins.values()])
+
+    def _show_plugins(self) -> None:
+        if self.plugin_dialog is None or (
+            not self.plugin_dialog.busy
+            and self.plugin_dialog.windowTitle() != self._text("plugins").removesuffix("…")
+        ):
+            if self.plugin_dialog is not None:
+                self.plugin_dialog.deleteLater()
+            self.plugin_dialog = PluginDialog(
+                self, self.plugin_manager, lambda: self.language == "en", self._confirm
+            )
+            self.plugin_dialog.changed.connect(self._refresh_plugin_help)
+        self.plugin_dialog.refresh()
+        self.plugin_dialog.show()
+        self.plugin_dialog.raise_()
+
     def open_page(self, key: str) -> None:
+        if key == "help":
+            self._refresh_plugin_help()
         page = self.pages[key]
         index = self.tabs.indexOf(page)
         if index < 0:
